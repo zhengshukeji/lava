@@ -15,7 +15,7 @@
  */
 
 /**
- * 简道云文件上传：获取上传凭证并上传到对象存储，得到附件/图片字段使用的 key。
+ * 简道云文件模型与上传客户端：包含附件/图片/签名字段值模型，以及获取上传凭证并上传到对象存储的能力。
  */
 @NullMarked
 package com.zhengshuyun.lava.jiandaoyun.file;

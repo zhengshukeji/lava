@@ -17,6 +17,7 @@ package com.zhengshuyun.lava.jiandaoyun;
 
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.zhengshuyun.lava.jiandaoyun.data.Address;
 import com.zhengshuyun.lava.jiandaoyun.data.BatchCreateDataRequest;
 import com.zhengshuyun.lava.jiandaoyun.data.BatchCreateResult;
 import com.zhengshuyun.lava.jiandaoyun.data.BatchUpdateDataRequest;
@@ -25,7 +26,9 @@ import com.zhengshuyun.lava.jiandaoyun.data.DataCondition;
 import com.zhengshuyun.lava.jiandaoyun.data.DataFilter;
 import com.zhengshuyun.lava.jiandaoyun.data.DataRecord;
 import com.zhengshuyun.lava.jiandaoyun.data.ListDataRequest;
+import com.zhengshuyun.lava.jiandaoyun.data.Location;
 import com.zhengshuyun.lava.jiandaoyun.data.UpdateDataRequest;
+import com.zhengshuyun.lava.jiandaoyun.file.Attachment;
 import org.junit.jupiter.api.Test;
 
 import java.time.Instant;
@@ -289,6 +292,36 @@ class DataClientTest extends ClientTestSupport {
     }
 
     /**
+     * 验证附件、地址、定位等内置控件值模型可通过 {@link DataRecord#as(Class)} 正确转换。
+     */
+    @Test
+    void recordConvertsBuiltInComplexFieldModels() {
+        server.enqueue(200, "{\"data\":{\"_id\":\"d2\","
+                + "\"_widget_attachments\":["
+                + "{\"name\":\"合同.pdf\",\"size\":524288,\"mime\":\"application/pdf\","
+                + "\"url\":\"https://files.jiandaoyun.com/a1\",\"uploadTime\":\"2026-11-28T10:00:00Z\",\"extra\":\"ignore\"},"
+                + "{\"name\":\"附图.png\",\"url\":\"https://files.jiandaoyun.com/a2\"}],"
+                + "\"_widget_address\":{\"province\":\"江苏省\",\"city\":\"无锡市\",\"district\":\"梁溪区\",\"detail\":\"清扬路138号\"},"
+                + "\"_widget_location\":{\"province\":\"江苏省\",\"city\":\"无锡市\",\"district\":\"梁溪区\","
+                + "\"detail\":\"清扬路138号\",\"lnglatXY\":[120.31237,31.49099]}"
+                + "}}");
+
+        RichForm form = client.data().get(APP_ID, ENTRY_ID, "d2").as(RichForm.class);
+
+        assertEquals("d2", form.id());
+        assertEquals(2, form.attachments().size());
+        assertEquals(new Attachment("合同.pdf", 524288L, "application/pdf",
+                "https://files.jiandaoyun.com/a1", Instant.parse("2026-11-28T10:00:00Z")), form.attachments().getFirst());
+        assertEquals(new Attachment("附图.png", null, null, "https://files.jiandaoyun.com/a2", null),
+                form.attachments().get(1));
+        assertEquals(new Address("江苏省", "无锡市", "梁溪区", "清扬路138号"), form.address());
+        assertEquals(120.31237, form.location().longitude());
+        assertEquals(31.49099, form.location().latitude());
+        assertNull(new Location(null, null, null, null, null).longitude());
+        assertNull(new Location(null, null, null, null, List.of(120.0)).latitude());
+    }
+
+    /**
      * 调用方自定义的表单数据 POJO。
      *
      * @param id 数据 ID
@@ -300,6 +333,23 @@ class DataClientTest extends ClientTestSupport {
             @JsonProperty("_id") String id,
             @JsonProperty("_widget_1") String name,
             @JsonProperty("_widget_2") int age
+    ) {
+    }
+
+    /**
+     * 包含附件、地址和定位字段的表单数据 POJO。
+     *
+     * @param id 数据 ID
+     * @param attachments 附件列表
+     * @param address 地址
+     * @param location 定位
+     */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    record RichForm(
+            @JsonProperty("_id") String id,
+            @JsonProperty("_widget_attachments") List<Attachment> attachments,
+            @JsonProperty("_widget_address") Address address,
+            @JsonProperty("_widget_location") Location location
     ) {
     }
 }

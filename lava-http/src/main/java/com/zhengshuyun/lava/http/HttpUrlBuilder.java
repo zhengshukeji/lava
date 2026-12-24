@@ -82,7 +82,7 @@ public final class HttpUrlBuilder {
      * @throws IllegalArgumentException 地址为空、格式无效或不是 HTTP/HTTPS 地址
      */
     public static HttpUrlBuilder from(String url) {
-        return new HttpUrlBuilder(requireHttpUrl(url, "url").newBuilder());
+        return from(parseUri(ValidationUtils.requireNotBlank(url, "url must not be blank")));
     }
 
     /**
@@ -96,7 +96,7 @@ public final class HttpUrlBuilder {
      */
     public static HttpUrlBuilder from(URI url) {
         ValidationUtils.requireNonNull(url, "url must not be null");
-        return from(url.toString());
+        return new HttpUrlBuilder(requireHttpUrl(url).newBuilder());
     }
 
     /**
@@ -546,23 +546,20 @@ public final class HttpUrlBuilder {
         }
     }
 
-    private static HttpUrl requireHttpUrl(String url, String parameterName) {
-        ValidationUtils.requireNotBlank(url, parameterName + " must not be blank");
-        URI value;
+    static URI parseUri(String url) {
         try {
-            value = new URI(url);
+            return new URI(url);
         } catch (URISyntaxException exception) {
-            throw new IllegalArgumentException(parameterName + " must be a valid URI", exception);
+            // 地址可能包含签名参数，异常中不回显原文。
+            throw new IllegalArgumentException("url must be a valid URI");
         }
-        if (!value.isAbsolute()
-                || !("http".equalsIgnoreCase(value.getScheme())
-                || "https".equalsIgnoreCase(value.getScheme()))) {
-            throw new IllegalArgumentException(
-                    parameterName + " must be an absolute HTTP or HTTPS URL");
-        }
-        HttpUrl parsed = HttpUrl.parse(value.toString());
+    }
+
+    static HttpUrl requireHttpUrl(URI uri) {
+        // HttpUrl 只接受绝对 HTTP(S) 地址，协议和主机由 OkHttp 统一解析。
+        HttpUrl parsed = HttpUrl.parse(uri.toString());
         if (parsed == null) {
-            throw new IllegalArgumentException(parameterName + " must be a valid HTTP or HTTPS URL");
+            throw new IllegalArgumentException("url must be a valid HTTP or HTTPS URL");
         }
         return parsed;
     }

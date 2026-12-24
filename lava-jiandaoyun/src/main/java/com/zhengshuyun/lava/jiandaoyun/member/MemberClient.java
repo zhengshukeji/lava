@@ -72,7 +72,7 @@ public final class MemberClient {
      */
     public Member create(CreateMemberRequest request) {
         ValidationUtils.requireNonNull(request, "request must not be null");
-        return transport.post(transport.endpoint(CREATE_PATH), new MemberRequestPayload(
+        return transport.postWrite(transport.endpoint(CREATE_PATH), new MemberRequestPayload(
                 request.username(), request.name(), request.departments()), MemberPayload.class).user();
     }
 
@@ -84,7 +84,7 @@ public final class MemberClient {
      */
     public Member update(UpdateMemberRequest request) {
         ValidationUtils.requireNonNull(request, "request must not be null");
-        return transport.post(transport.endpoint(UPDATE_PATH), new MemberRequestPayload(
+        return transport.postWrite(transport.endpoint(UPDATE_PATH), new MemberRequestPayload(
                 request.username(), request.name(), request.departments()), MemberPayload.class).user();
     }
 

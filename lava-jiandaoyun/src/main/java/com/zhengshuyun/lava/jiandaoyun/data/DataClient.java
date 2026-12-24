@@ -162,7 +162,7 @@ public final class DataClient {
      */
     public DataRecord create(CreateDataRequest request) {
         ValidationUtils.requireNonNull(request, "request must not be null");
-        RecordPayload payload = transport.post(transport.endpoint(CREATE_PATH), new CreatePayload(
+        RecordPayload payload = transport.postWrite(transport.endpoint(CREATE_PATH), new CreatePayload(
                 request.appId(),
                 request.entryId(),
                 JiandaoyunDataUtils.wrap(request.data()),
@@ -182,7 +182,7 @@ public final class DataClient {
      */
     public BatchCreateResult batchCreate(BatchCreateDataRequest request) {
         ValidationUtils.requireNonNull(request, "request must not be null");
-        BatchResultPayload payload = transport.post(transport.endpoint(BATCH_CREATE_PATH), new BatchCreatePayload(
+        BatchResultPayload payload = transport.postWrite(transport.endpoint(BATCH_CREATE_PATH), new BatchCreatePayload(
                 request.appId(),
                 request.entryId(),
                 JiandaoyunDataUtils.wrapAll(request.dataList()),
@@ -218,7 +218,7 @@ public final class DataClient {
      */
     public DataRecord update(UpdateDataRequest request) {
         ValidationUtils.requireNonNull(request, "request must not be null");
-        RecordPayload payload = transport.post(transport.endpoint(UPDATE_PATH), new UpdatePayload(
+        RecordPayload payload = transport.postWrite(transport.endpoint(UPDATE_PATH), new UpdatePayload(
                 request.appId(),
                 request.entryId(),
                 request.dataId(),
@@ -237,7 +237,7 @@ public final class DataClient {
      */
     public int batchUpdate(BatchUpdateDataRequest request) {
         ValidationUtils.requireNonNull(request, "request must not be null");
-        return transport.post(transport.endpoint(BATCH_UPDATE_PATH), new BatchUpdatePayload(
+        return transport.postWrite(transport.endpoint(BATCH_UPDATE_PATH), new BatchUpdatePayload(
                 request.appId(),
                 request.entryId(),
                 request.dataIds(),
@@ -278,7 +278,7 @@ public final class DataClient {
      * @return 成功删除的条数
      */
     public int batchDelete(String appId, String entryId, List<String> dataIds) {
-        return transport.post(transport.endpoint(BATCH_DELETE_PATH), new BatchDeletePayload(
+        return transport.postWrite(transport.endpoint(BATCH_DELETE_PATH), new BatchDeletePayload(
                 JiandaoyunValidationUtils.requireAppId(appId),
                 JiandaoyunValidationUtils.requireEntryId(entryId),
                 List.copyOf(ValidationUtils.requireNonNull(dataIds, "dataIds must not be null"))
@@ -314,7 +314,7 @@ public final class DataClient {
      * @param startTrigger 是否触发智能助手；为 {@code null} 时省略
      */
     private void deleteData(String appId, String entryId, String dataId, @Nullable Boolean startTrigger) {
-        transport.post(transport.endpoint(DELETE_PATH), new DataIdPayload(
+        transport.postWrite(transport.endpoint(DELETE_PATH), new DataIdPayload(
                 JiandaoyunValidationUtils.requireAppId(appId),
                 JiandaoyunValidationUtils.requireEntryId(entryId),
                 JiandaoyunValidationUtils.requireNotBlank(dataId, "dataId"),

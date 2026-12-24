@@ -27,9 +27,7 @@ import org.jspecify.annotations.Nullable;
 import tools.jackson.core.type.TypeReference;
 
 import javax.net.ssl.SSLException;
-import java.io.ByteArrayOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.InterruptedIOException;
 import java.net.ProtocolException;
 import java.net.SocketException;
@@ -112,17 +110,13 @@ public final class HttpClient implements AutoCloseable {
                Duration sseIdleTimeout) {
         this.okHttpClient = ValidationUtils.requireNonNull(okHttpClient, "okHttpClient must not be null");
         this.ownsResources = ownsResources;
-        this.maxBufferedResponseBytes = requireBufferLimit(maxBufferedResponseBytes);
+        this.maxBufferedResponseBytes = RequestOptions.requireBufferLimit(maxBufferedResponseBytes);
         this.baseUrl = baseUrl;
         this.defaultHeaders = ValidationUtils.requireNonNull(defaultHeaders,
                 "defaultHeaders must not be null");
         this.jsonCodec = ValidationUtils.requireNonNull(jsonCodec,
                 "jsonCodec must not be null");
-        Duration idleTimeout = ValidationUtils.requireNonNull(sseIdleTimeout,
-                "sseIdleTimeout must be non-negative");
-        ValidationUtils.requireTrue(!idleTimeout.isNegative(),
-                "sseIdleTimeout must be non-negative");
-        this.sseIdleTimeout = idleTimeout;
+        this.sseIdleTimeout = RequestOptions.requireTimeout(sseIdleTimeout, "sseIdleTimeout");
     }
 
     /**
@@ -152,8 +146,37 @@ public final class HttpClient implements AutoCloseable {
      * @return HTTP 响应，包含已缓冲的响应体
      */
     public HttpResponse send(HttpRequest request, RequestOptions options) {
-        RequestOptions effectiveOptions = ValidationUtils.requireNonNull(options, "options must not be null");
-        return sendBuffered(request, effectiveOptions, effectiveOptions.maxBufferedResponseBytes());
+        Call call = newCall(request, options);
+        Instant requestTime = Instant.now();
+        long startedNanos = System.nanoTime();
+        try (Response response = call.execute()) {
+            Integer limit = options.maxBufferedResponseBytes();
+            int maximum = limit == null ? maxBufferedResponseBytes : limit;
+            ResponseBody body = response.body();
+            // 多探测一个字节，未声明长度或自动解压的正文同样受限。未超限时正文已全部在缓冲区。
+            var source = body.source();
+            if (body.contentLength() > maximum || source.request(maximum + 1L)) {
+                throw new HttpException(
+                        HttpFailureKind.RESPONSE_TOO_LARGE,
+                        call.request().method(),
+                        call.request().url().toString(),
+                        "buffered response exceeds " + maximum + " bytes",
+                        null
+                );
+            }
+            byte[] bytes = source.getBuffer().readByteArray();
+            ensureCallNotCancelled(call);
+            return new HttpResponse(
+                    response,
+                    bytes,
+                    metadata(call.request(), response, requestTime, startedNanos),
+                    jsonCodec
+            );
+        } catch (IOException exception) {
+            throw transportFailure(call, exception);
+        } finally {
+            activeCalls.remove(call);
+        }
     }
 
     /**
@@ -178,7 +201,6 @@ public final class HttpClient implements AutoCloseable {
      * @return 解码后的目标对象
      */
     public <T> T sendJson(HttpRequest request, Object body, Class<T> responseType) {
-        ValidationUtils.requireNonNull(request, "request must not be null");
         ValidationUtils.requireNonNull(responseType, "responseType must not be null");
         return sendJson(request, body).requireSuccess()
                 .bodyAs(responseType);
@@ -194,78 +216,9 @@ public final class HttpClient implements AutoCloseable {
      * @return 解码后的目标对象
      */
     public <T> T sendJson(HttpRequest request, Object body, TypeReference<T> responseType) {
-        ValidationUtils.requireNonNull(request, "request must not be null");
         ValidationUtils.requireNonNull(responseType, "responseType must not be null");
         return sendJson(request, body).requireSuccess()
                 .bodyAs(responseType);
-    }
-
-    /**
-     * 执行请求并完整缓冲响应。即使服务端省略或谎报 Content-Length，仍会强制执行响应上限；
-     * HTTP 4xx/5xx 响应作为正常响应返回。
-     */
-    private HttpResponse sendBuffered(HttpRequest request, RequestOptions options,
-                                      @Nullable Integer maxResponseBytesOverride) {
-        requireRequestAndOptions(request, options);
-        ensureOpen();
-        Call call = newCall(request, options);
-        register(call);
-        Instant requestTime = Instant.now();
-        long startedNanos = System.nanoTime();
-
-        // try-with-resources 覆盖所有返回路径，确保缓冲完成后连接可以复用。
-        try (Response response = call.execute()) {
-            long declaredLength = response.body().contentLength();
-            int maximum = maxResponseBytesOverride == null
-                    ? maxBufferedResponseBytes : maxResponseBytesOverride;
-            if (declaredLength > maximum) {
-                throw responseTooLarge(request, maximum);
-            }
-            byte[] body = readBounded(response.body(), maximum, request);
-            ensureCallNotCancelled(call, request);
-            HttpCallMetadata metadata = metadata(request, response, requestTime, startedNanos);
-            return new HttpResponse(response.code(), response.message(),
-                    HttpHeaders.fromOkHttp(response.headers()), body,
-                    HttpResponse.responseCharset(response), metadata, response.protocol().toString(), jsonCodec);
-        } catch (IOException exception) {
-            throw transportFailure(request, exception, call.isCanceled());
-        } finally {
-            activeCalls.remove(call);
-        }
-    }
-
-    /**
-     * 执行请求但不缓冲响应；响应所有权转交给返回的 {@link HttpStream}。
-     */
-    private HttpStream stream(HttpRequest request, RequestOptions options) {
-        requireRequestAndOptions(request, options);
-        ensureOpen();
-        Call call = newCall(request, options);
-        register(call);
-        Instant requestTime = Instant.now();
-        long startedNanos = System.nanoTime();
-        Response response = null;
-        boolean handedOff = false;
-        try {
-            response = call.execute();
-            ensureCallNotCancelled(call, request);
-            // 关闭 HttpStream 时才移除活动调用
-            HttpStream result = new HttpStream(
-                    response, metadata(request, response, requestTime, startedNanos),
-                    () -> activeCalls.remove(call));
-            handedOff = true;
-            return result;
-        } catch (IOException exception) {
-            closeQuietly(response);
-            throw transportFailure(request, exception, call.isCanceled());
-        } catch (RuntimeException exception) {
-            closeQuietly(response);
-            throw exception;
-        } finally {
-            if (!handedOff) {
-                activeCalls.remove(call);
-            }
-        }
     }
 
     /**
@@ -275,7 +228,7 @@ public final class HttpClient implements AutoCloseable {
      * @return 调用方负责关闭的流式响应句柄
      */
     public HttpStream openStream(HttpRequest request) {
-        return stream(request, RequestOptions.defaults());
+        return openStream(request, RequestOptions.defaults());
     }
 
     /**
@@ -286,7 +239,31 @@ public final class HttpClient implements AutoCloseable {
      * @return 调用方负责关闭的流式响应句柄
      */
     public HttpStream openStream(HttpRequest request, RequestOptions options) {
-        return stream(request, ValidationUtils.requireNonNull(options, "options must not be null"));
+        Call call = newCall(request, options);
+        Instant requestTime = Instant.now();
+        long startedNanos = System.nanoTime();
+        Response response = null;
+        boolean handedOff = false;
+        try {
+            response = call.execute();
+            ensureCallNotCancelled(call);
+            HttpStream stream = new HttpStream(
+                    response,
+                    metadata(call.request(), response, requestTime, startedNanos),
+                    () -> activeCalls.remove(call)
+            );
+            handedOff = true;
+            return stream;
+        } catch (IOException exception) {
+            throw transportFailure(call, exception);
+        } finally {
+            if (!handedOff) {
+                activeCalls.remove(call);
+                if (response != null) {
+                    response.close();
+                }
+            }
+        }
     }
 
     /**
@@ -383,8 +360,13 @@ public final class HttpClient implements AutoCloseable {
         } catch (RuntimeException exception) {
             HttpFailureKind kind = classify(exception, false);
             session.fail(new SseFailure(kind, exception, null, null, null));
-            throw new HttpException(kind, request.method().name(), requestUrl(request),
-                    "could not start SSE session", exception);
+            throw new HttpException(
+                    kind,
+                    transportRequest.method(),
+                    transportRequest.url().toString(),
+                    "could not start SSE session",
+                    exception
+            );
         }
     }
 
@@ -434,11 +416,28 @@ public final class HttpClient implements AutoCloseable {
     }
 
     private Call newCall(HttpRequest request, RequestOptions options) {
-        return clientFor(options).newCall(request.toOkHttpRequest(baseUrl, defaultHeaders));
+        ValidationUtils.requireNonNull(request, "request must not be null");
+        ValidationUtils.requireNonNull(options, "options must not be null");
+        ensureOpen();
+        Call call = clientFor(options).newCall(request.toOkHttpRequest(baseUrl, defaultHeaders));
+        // 单次总超时直接设在 Call 上，无需为每个请求派生客户端。
+        if (options.callTimeout() != null) {
+            long millis = options.callTimeout().toMillis();
+            ValidationUtils.requireTrue(millis <= Integer.MAX_VALUE, "timeout too large.");
+            call.timeout().timeout(millis, TimeUnit.MILLISECONDS);
+        }
+        activeCalls.add(call);
+        // 注册期间客户端也可能关闭，避免遗漏取消。
+        if (closed.get()) {
+            activeCalls.remove(call);
+            call.cancel();
+            throw new IllegalStateException("HTTP client is closed");
+        }
+        return call;
     }
 
     private OkHttpClient clientFor(RequestOptions options) {
-        if (options.isDefault()) {
+        if (!options.hasIoTimeoutOverrides()) {
             return okHttpClient;
         }
         // 每次覆盖都基于原客户端派生，连接池、调度器和拦截器仍保持一致
@@ -452,19 +451,7 @@ public final class HttpClient implements AutoCloseable {
         if (options.writeTimeout() != null) {
             builder.writeTimeout(options.writeTimeout());
         }
-        if (options.callTimeout() != null) {
-            builder.callTimeout(options.callTimeout());
-        }
         return builder.build();
-    }
-
-    private void register(Call call) {
-        activeCalls.add(call);
-        if (closed.get()) {
-            activeCalls.remove(call);
-            call.cancel();
-            throw new IllegalStateException("HTTP client is closed");
-        }
     }
 
     private void ensureOpen() {
@@ -473,65 +460,48 @@ public final class HttpClient implements AutoCloseable {
         }
     }
 
-    private void ensureCallNotCancelled(Call call, HttpRequest request) {
+    private void ensureCallNotCancelled(Call call) {
         if (call.isCanceled() || closed.get()) {
-            throw new HttpException(HttpFailureKind.CANCELLED, request.method().name(),
-                    requestUrl(request), "call was cancelled", null);
+            throw new HttpException(
+                    HttpFailureKind.CANCELLED,
+                    call.request().method(),
+                    call.request().url().toString(),
+                    "call was cancelled",
+                    null
+            );
         }
     }
 
-    private HttpException responseTooLarge(HttpRequest request, int maximum) {
-        return new HttpException(HttpFailureKind.RESPONSE_TOO_LARGE,
-                request.method().name(), requestUrl(request),
-                "buffered response exceeds " + maximum + " bytes", null);
-    }
-
-    private String requestUrl(HttpRequest request) {
-        return request.resolvedUrl(baseUrl);
-    }
-
-    private byte[] readBounded(ResponseBody body, int maximum, HttpRequest request)
-            throws IOException {
-        try (InputStream input = body.byteStream()) {
-            ByteArrayOutputStream output = new ByteArrayOutputStream(Math.min(maximum, 8192));
-            byte[] buffer = new byte[Math.min(maximum + 1, 8192)];
-            while (true) {
-                int remaining = maximum - output.size();
-                int read = input.read(buffer, 0, Math.min(buffer.length, remaining + 1));
-                if (read < 0) {
-                    return output.toByteArray();
-                }
-                if (read > remaining) {
-                    throw new HttpException(HttpFailureKind.RESPONSE_TOO_LARGE,
-                            request.method().name(), requestUrl(request),
-                            "buffered response exceeds " + maximum + " bytes", null);
-                }
-                output.write(buffer, 0, read);
-            }
-        }
-    }
-
-    private HttpCallMetadata metadata(HttpRequest request, Response response,
-                                      Instant requestTime, long startedNanos) {
+    private static HttpCallMetadata metadata(
+            Request request,
+            Response response,
+            Instant requestTime,
+            long startedNanos
+    ) {
         Duration duration = Duration.ofNanos(Math.max(0L, System.nanoTime() - startedNanos));
         return new HttpCallMetadata(
                 IdUtils.nextUUIDString(),
-                request.method().name(),
-                requestUrl(request),
+                request.method(),
+                request.url().toString(),
                 requestTime,
                 requestTime.plus(duration),
                 duration,
-                request.effectiveHeaders(defaultHeaders),
+                HttpHeaders.fromOkHttp(request.headers()),
                 HttpHeaders.fromOkHttp(response.headers()),
                 response.protocol().toString(),
                 response.code(),
-                response.message());
+                response.message()
+        );
     }
 
-    private HttpException transportFailure(HttpRequest request, Throwable throwable,
-                                           boolean cancelled) {
-        return new HttpException(classify(throwable, cancelled), request.method().name(),
-                requestUrl(request), "transport failure", throwable);
+    private static HttpException transportFailure(Call call, IOException exception) {
+        return new HttpException(
+                classify(exception, call.isCanceled()),
+                call.request().method(),
+                call.request().url().toString(),
+                "transport failure",
+                exception
+        );
     }
 
     static HttpFailureKind classify(Throwable throwable, boolean cancelled) {
@@ -572,24 +542,6 @@ public final class HttpClient implements AutoCloseable {
         } catch (IOException | RuntimeException ignored) {
             return null;
         }
-    }
-
-    private static void closeQuietly(@Nullable Response response) {
-        if (response != null) {
-            response.close();
-        }
-    }
-
-    private static void requireRequestAndOptions(@Nullable HttpRequest request,
-                                                 @Nullable RequestOptions options) {
-        ValidationUtils.requireNonNull(request, "request must not be null");
-        ValidationUtils.requireNonNull(options, "options must not be null");
-    }
-
-    private static int requireBufferLimit(int value) {
-        ValidationUtils.requireTrue(value >= 0 && value != Integer.MAX_VALUE,
-                "maxBufferedResponseBytes must be between 0 and 2147483646");
-        return value;
     }
 
     /**
@@ -684,7 +636,7 @@ public final class HttpClient implements AutoCloseable {
          * @return 当前构建器
          */
         public Builder connectTimeout(Duration timeout) {
-            connectTimeout = requireTimeout(timeout, "connectTimeout");
+            connectTimeout = RequestOptions.requireTimeout(timeout, "connectTimeout");
             return this;
         }
 
@@ -695,7 +647,7 @@ public final class HttpClient implements AutoCloseable {
          * @return 当前构建器
          */
         public Builder readTimeout(Duration timeout) {
-            readTimeout = requireTimeout(timeout, "readTimeout");
+            readTimeout = RequestOptions.requireTimeout(timeout, "readTimeout");
             return this;
         }
 
@@ -706,7 +658,7 @@ public final class HttpClient implements AutoCloseable {
          * @return 当前构建器
          */
         public Builder writeTimeout(Duration timeout) {
-            writeTimeout = requireTimeout(timeout, "writeTimeout");
+            writeTimeout = RequestOptions.requireTimeout(timeout, "writeTimeout");
             return this;
         }
 
@@ -717,7 +669,7 @@ public final class HttpClient implements AutoCloseable {
          * @return 当前构建器
          */
         public Builder callTimeout(Duration timeout) {
-            callTimeout = requireTimeout(timeout, "callTimeout");
+            callTimeout = RequestOptions.requireTimeout(timeout, "callTimeout");
             return this;
         }
 
@@ -791,7 +743,7 @@ public final class HttpClient implements AutoCloseable {
          * @return 当前构建器
          */
         public Builder maxBufferedResponseBytes(int maximum) {
-            maxBufferedResponseBytes = requireBufferLimit(maximum);
+            maxBufferedResponseBytes = RequestOptions.requireBufferLimit(maximum);
             return this;
         }
 
@@ -802,12 +754,7 @@ public final class HttpClient implements AutoCloseable {
          * @return 当前构建器
          */
         public Builder baseUrl(String value) {
-            ValidationUtils.requireNotBlank(value, "baseUrl must not be blank");
-            try {
-                return baseUrl(new URI(value));
-            } catch (java.net.URISyntaxException exception) {
-                throw new IllegalArgumentException("baseUrl must be a valid URI", exception);
-            }
+            return baseUrl(HttpUrlBuilder.parseUri(ValidationUtils.requireNotBlank(value, "baseUrl must not be blank")));
         }
 
         /**
@@ -818,11 +765,7 @@ public final class HttpClient implements AutoCloseable {
          */
         public Builder baseUrl(URI value) {
             ValidationUtils.requireNonNull(value, "baseUrl must not be null");
-            if (!value.isAbsolute()
-                    || !("http".equalsIgnoreCase(value.getScheme())
-                    || "https".equalsIgnoreCase(value.getScheme()))) {
-                throw new IllegalArgumentException("baseUrl must be an absolute HTTP or HTTPS URI");
-            }
+            HttpUrlBuilder.requireHttpUrl(value);
             if (value.getQuery() != null || value.getFragment() != null) {
                 throw new IllegalArgumentException("baseUrl must not contain query or fragment");
             }
@@ -850,9 +793,7 @@ public final class HttpClient implements AutoCloseable {
          * @return 当前构建器
          */
         public Builder defaultHeaders(HttpHeaders headers) {
-            ValidationUtils.requireNonNull(headers, "headers must not be null");
-            defaultHeaders = HttpHeaders.builder();
-            defaultHeaders.addAll(headers);
+            defaultHeaders = HttpHeaders.builder().addAll(headers);
             return this;
         }
 
@@ -885,11 +826,7 @@ public final class HttpClient implements AutoCloseable {
          * @return 当前构建器
          */
         public Builder sseIdleTimeout(Duration value) {
-            Duration timeout = ValidationUtils.requireNonNull(value,
-                    "sseIdleTimeout must be non-negative");
-            ValidationUtils.requireTrue(!timeout.isNegative(),
-                    "sseIdleTimeout must be non-negative");
-            sseIdleTimeout = timeout;
+            sseIdleTimeout = RequestOptions.requireTimeout(value, "sseIdleTimeout");
             return this;
         }
 
@@ -928,12 +865,6 @@ public final class HttpClient implements AutoCloseable {
             }
             return new HttpClient(builder.build(), true, maxBufferedResponseBytes, baseUrl,
                     defaultHeaders.build(), jsonCodec, sseIdleTimeout);
-        }
-
-        private static Duration requireTimeout(@Nullable Duration value, String name) {
-            Duration timeout = ValidationUtils.requireNonNull(value, name + " must be non-negative");
-            ValidationUtils.requireTrue(!timeout.isNegative(), name + " must be non-negative");
-            return timeout;
         }
     }
 }

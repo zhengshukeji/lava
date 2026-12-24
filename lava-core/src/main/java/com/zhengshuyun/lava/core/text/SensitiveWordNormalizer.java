@@ -111,13 +111,22 @@ public final class SensitiveWordNormalizer {
      * @return 归一化后的文本；不含任何字母和数字时为空串
      */
     public String normalize(String text) {
+        return storageForm(matchingForm(text));
+    }
+
+    /** 生成建树和存储共用的匹配形态。 */
+    CharSequence matchingForm(String text) {
         ValidationUtils.requireNonNull(text, "text must not be null");
         StringBuilder folded = new StringBuilder(text.length() + 2);
         fold(text, 0, key -> {
             folded.append(key);
             return false;
         });
-        // 匹配形态里的边界只保留夹在两个 ASCII 字母数字之间的，首尾和中英文交界处的去掉。
+        return folded;
+    }
+
+    /** 匹配形态里的边界只保留夹在两个 ASCII 字母数字之间的。 */
+    String storageForm(CharSequence folded) {
         StringBuilder stored = new StringBuilder(folded.length());
         for (int k = 0; k < folded.length(); k++) {
             char key = folded.charAt(k);

@@ -60,9 +60,8 @@ public final class RefundClient {
         ValidationUtils.requireNonNull(request, "request must not be null");
         List<GoodsPayload> goods = request.goodsDetail().isEmpty() ? null
                 : request.goodsDetail().stream().map(GoodsPayload::from).toList();
-        ApplyPayload response = transport.execute(
+        ApplyPayload response = transport.postWrite(
                 APPLY_PATH,
-                HttpMethod.POST,
                 new ApplyRequestPayload(
                         request.outTradeNo(),
                         request.tradeNo(),
@@ -72,7 +71,6 @@ public final class RefundClient {
                         goods,
                         request.queryOptions()
                 ),
-                Map.of(),
                 ApplyPayload.class
         );
 

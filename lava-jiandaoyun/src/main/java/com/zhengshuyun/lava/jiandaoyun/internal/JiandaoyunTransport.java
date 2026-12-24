@@ -19,6 +19,8 @@ package com.zhengshuyun.lava.jiandaoyun.internal;
 import com.fasterxml.jackson.annotation.JsonAlias;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.zhengshuyun.lava.core.lang.ValidationUtils;
+import com.zhengshuyun.lava.http.HttpBody;
+import com.zhengshuyun.lava.http.HttpBodyUtils;
 import com.zhengshuyun.lava.http.HttpClient;
 import com.zhengshuyun.lava.http.HttpException;
 import com.zhengshuyun.lava.http.HttpHeaderNames;
@@ -36,7 +38,6 @@ import org.jspecify.annotations.Nullable;
 import tools.jackson.databind.JsonNode;
 
 import java.net.URI;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -134,7 +135,16 @@ public final class JiandaoyunTransport implements AutoCloseable {
      * @return 响应模型
      */
     public <T> T post(URI uri, Object requestBody, Class<T> responseType) {
-        JsonNode tree = send(uri, requestBody);
+        return decode(send(uri, encode(requestBody)), responseType);
+    }
+
+    /** 写操作和查询都用 POST，只有写操作禁止底层重放正文。 */
+    public <T> T postWrite(URI uri, Object requestBody, Class<T> responseType) {
+        HttpBody body = HttpBodyUtils.oneShot(encode(requestBody));
+        return decode(send(uri, body), responseType);
+    }
+
+    private <T> T decode(@Nullable JsonNode tree, Class<T> responseType) {
         if (tree == null || tree.isNull()) {
             throw new JiandaoyunProtocolException("简道云成功响应缺少正文");
         }
@@ -155,7 +165,7 @@ public final class JiandaoyunTransport implements AutoCloseable {
      * @param requestBody 请求模型
      */
     public void postVoid(URI uri, Object requestBody) {
-        send(uri, requestBody);
+        send(uri, HttpBodyUtils.oneShot(encode(requestBody)));
     }
 
     /**
@@ -172,12 +182,13 @@ public final class JiandaoyunTransport implements AutoCloseable {
      */
     public String upload(URI url, String token, Path file, String contentType) {
         ensureOpen();
+        HttpBody form = HttpBodyUtils.multipart(HttpRequest.MultipartBuilder.builder()
+                .addFormField("token", token)
+                .addFile("file", file, contentType));
         HttpRequest request = HttpRequest.builder(url, HttpMethod.POST)
                 .header(HttpHeaderNames.ACCEPT, HttpMediaTypes.APPLICATION_JSON)
                 .userAgent(USER_AGENT)
-                .multipartBody(HttpRequest.MultipartBuilder.builder()
-                        .addFormField("token", token)
-                        .addFile("file", file, contentType))
+                .body(HttpBodyUtils.oneShot(form))
                 .build();
         HttpResponse response = send(request);
         byte[] responseBody = response.bodyBytes();
@@ -198,39 +209,30 @@ public final class JiandaoyunTransport implements AutoCloseable {
      * 发送 JSON 请求并返回成功响应的树模型，统一处理 HTTP 失败和 2xx 业务失败。
      *
      * @param uri 请求 URI
-     * @param requestBody 请求模型
+     * @param body 已编码的请求体
      * @return 响应树；成功响应正文为空时为 {@code null}
      */
-    private @Nullable JsonNode send(URI uri, Object requestBody) {
-        ensureOpen();
-        // 1. 编码一次请求正文，后续发送使用同一份数据，避免二次序列化。
-        byte[] body = encode(requestBody);
+    private @Nullable JsonNode send(URI uri, HttpBody body) {
         HttpResponse response = send(HttpRequest.builder(uri, HttpMethod.POST)
                 .header(HttpHeaderNames.ACCEPT, HttpMediaTypes.APPLICATION_JSON)
                 .bearerToken(apiKey)
                 .userAgent(USER_AGENT)
-                .body(body, HttpMediaTypes.APPLICATION_JSON)
+                .body(body)
                 .build());
-        byte[] responseBody = response.bodyBytes();
-
-        // 2. 失败响应按简道云错误结构解析为可编程判断的领域异常。
-        if (!response.isSuccessful()) {
-            throw apiException(response.statusCode(), responseBody);
-        }
-        if (responseBody.length == 0) {
+        if (response.isSuccessful() && response.contentLength() == 0) {
             return null;
         }
 
-        // 3. 成功状态码下仍需识别 {"status": "failure", "code", "message"} 形式的业务失败。
+        // 业务失败也可能返回 2xx，复用同一棵树解析错误码和消息。
         JsonNode tree;
         try {
-            tree = jsonCodec.readTree(new String(responseBody, StandardCharsets.UTF_8));
+            tree = jsonCodec.read(response.bodyBytes(), JsonNode.class);
         } catch (JsonException exception) {
-            throw new JiandaoyunProtocolException("简道云成功响应不是合法 JSON", exception);
+            throw new JiandaoyunProtocolException(response.isSuccessful()
+                    ? "简道云成功响应不是合法 JSON" : "简道云错误响应缺少 code/msg 结构", exception);
         }
-        JsonNode status = tree.get("status");
-        if (status != null && status.isString() && FAILURE_STATUS.equals(status.stringValue())) {
-            throw apiException(response.statusCode(), responseBody);
+        if (!response.isSuccessful() || FAILURE_STATUS.equals(tree.path("status").asString(""))) {
+            throw apiException(response.statusCode(), tree);
         }
         return tree;
     }
@@ -253,12 +255,13 @@ public final class JiandaoyunTransport implements AutoCloseable {
      * 编码请求模型为 JSON 字节。
      *
      * @param requestBody 请求模型
-     * @return JSON 正文字节
+     * @return 编码后的 JSON 请求体
      */
-    private byte[] encode(Object requestBody) {
+    private HttpBody encode(Object requestBody) {
+        ensureOpen();
         ValidationUtils.requireNonNull(requestBody, "requestBody must not be null");
         try {
-            return jsonCodec.writeBytes(requestBody);
+            return HttpBodyUtils.json(requestBody, jsonCodec);
         } catch (JsonException exception) {
             throw new JiandaoyunProtocolException("简道云请求正文编码失败", exception);
         }
@@ -268,12 +271,12 @@ public final class JiandaoyunTransport implements AutoCloseable {
      * 解析简道云错误响应正文并转换为结构化异常。
      *
      * @param statusCode HTTP 响应状态码
-     * @param responseBody 错误响应正文
+     * @param tree 错误响应树
      * @return 结构化 API 异常
      */
-    private JiandaoyunApiException apiException(int statusCode, byte[] responseBody) {
+    private JiandaoyunApiException apiException(int statusCode, JsonNode tree) {
         try {
-            ApiErrorPayload payload = jsonCodec.read(responseBody, ApiErrorPayload.class);
+            ApiErrorPayload payload = jsonCodec.convert(tree, ApiErrorPayload.class);
             return new JiandaoyunApiException(statusCode, payload.code(), payload.msg());
         } catch (JsonException | IllegalArgumentException exception) {
             throw new JiandaoyunProtocolException("简道云错误响应缺少 code/msg 结构", exception);

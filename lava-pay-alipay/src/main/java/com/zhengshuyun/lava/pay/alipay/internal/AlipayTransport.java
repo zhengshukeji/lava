@@ -5,9 +5,12 @@
 
 package com.zhengshuyun.lava.pay.alipay.internal;
 
+import com.zhengshuyun.lava.http.HttpBody;
+import com.zhengshuyun.lava.http.HttpBodyUtils;
 import com.zhengshuyun.lava.http.HttpClient;
 import com.zhengshuyun.lava.http.HttpException;
 import com.zhengshuyun.lava.http.HttpHeaders;
+import com.zhengshuyun.lava.http.HttpMediaTypes;
 import com.zhengshuyun.lava.http.HttpMethod;
 import com.zhengshuyun.lava.http.HttpRequest;
 import com.zhengshuyun.lava.http.HttpResponse;
@@ -21,6 +24,7 @@ import com.zhengshuyun.lava.pay.alipay.exception.AlipayTransportException;
 import org.jspecify.annotations.Nullable;
 
 import java.net.URI;
+import java.nio.charset.StandardCharsets;
 import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.time.Clock;
@@ -118,6 +122,22 @@ public final class AlipayTransport implements AutoCloseable {
             Map<String, String> queryParams,
             Class<T> responseType
     ) {
+        return execute(path, method, requestBody, queryParams, responseType, false);
+    }
+
+    /** 下单、退款和关单只发送一次，查询类 POST 保留原行为。 */
+    public <T> T postWrite(String path, Object requestBody, Class<T> responseType) {
+        return execute(path, HttpMethod.POST, requestBody, Map.of(), responseType, true);
+    }
+
+    private <T> T execute(
+            String path,
+            HttpMethod method,
+            @Nullable Object requestBody,
+            Map<String, String> queryParams,
+            Class<T> responseType,
+            boolean oneShot
+    ) {
         ensureOpen();
         // 1. 先构造最终发送 URL 和原始 JSON，签名必须覆盖完全相同的编码结果和字节内容。
         URI endpoint = endpoint(path, queryParams);
@@ -142,7 +162,8 @@ public final class AlipayTransport implements AutoCloseable {
                 .header(HEADER_AUTHORIZATION, authorization)
                 .header(HEADER_REQUEST_ID, requestId());
         if (requestBody != null) {
-            builder.jsonBody(body);
+            HttpBody json = HttpBodyUtils.bytes(body.getBytes(StandardCharsets.UTF_8), HttpMediaTypes.APPLICATION_JSON);
+            builder.body(oneShot ? HttpBodyUtils.oneShot(json) : json);
         }
 
         // 3. 发送失败包装为领域异常并保留原始 cause；响应正文必须先验签，之后才允许进入错误或业务解析。

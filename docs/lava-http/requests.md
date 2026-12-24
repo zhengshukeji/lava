@@ -15,6 +15,12 @@ HttpResponse response = client.send(request);
 
 请求对象不可变，`withHeader(...)` 和 `withBody(...)` 返回新请求。
 
+## 请求头与响应头
+
+请求头名称必须符合 HTTP token 规则。OkHttp 会校验请求头值并去除首尾空白。请求中的同名头覆盖客户端默认值，用 `addHeader(...)` 可以保留多个值。
+
+响应头沿用 OkHttp 的解析结果，例如可以读取 `Content-Disposition` 中的中文文件名。将响应头复制到新请求时，仍按请求头规则校验。记录日志时使用 `response.metadata()` 获取脱敏信息。
+
 ## JSON 请求
 
 ```java

@@ -66,15 +66,8 @@ public final class PagePayRequest {
                 ValidationUtils.requireNonNull(builder.totalAmount, "totalAmount is required"), "totalAmount");
         subject = ValidationUtils.requireNotBlank(builder.subject, "subject must not be blank");
         body = builder.body;
-        ValidationUtils.requireTrue(builder.timeExpire == null || builder.timeout == null,
-                "timeExpire and timeout are mutually exclusive");
         timeExpire = builder.timeExpire;
-        timeout = builder.timeout;
-        if (timeout != null) {
-            // 协议以 "90m" 形式传输相对有效期，只能表达整分钟
-            ValidationUtils.requireTrue(timeout.isPositive() && timeout.toSeconds() % 60 == 0,
-                    "timeout must be a positive number of whole minutes");
-        }
+        timeout = AlipayValidationUtils.requireTimeout(timeExpire, builder.timeout);
 
         qrPayMode = builder.qrPayMode == null ? null
                 : ValidationUtils.requireNotBlank(builder.qrPayMode, "qrPayMode must not be blank");

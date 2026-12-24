@@ -103,12 +103,8 @@ public final class SensitiveWordMatcher {
         // 1. 全部词的匹配形态插入字典树，词尾节点记下词的归一化形态
         int count = 0;
         for (String word : builder.words) {
-            StringBuilder form = new StringBuilder(word.length() + 2);
-            normalizer.fold(word, 0, key -> {
-                form.append(key);
-                return false;
-            });
-            if (form.toString().isBlank()) {
+            String form = normalizer.matchingForm(word).toString();
+            if (form.isBlank()) {
                 continue;
             }
             Node node = root;
@@ -116,7 +112,7 @@ public final class SensitiveWordMatcher {
                 node = node.children.computeIfAbsent(form.charAt(i), key -> new Node());
             }
             if (node.match == null) {
-                node.match = normalizer.normalize(word);
+                node.match = normalizer.storageForm(form);
                 count++;
             }
         }

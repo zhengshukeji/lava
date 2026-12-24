@@ -16,9 +16,7 @@
 
 package com.zhengshuyun.lava.jiandaoyun.internal;
 
-import com.fasterxml.jackson.annotation.JsonInclude;
 import com.zhengshuyun.lava.json.JsonCodec;
-import com.zhengshuyun.lava.json.JsonMapperFactory;
 
 /**
  * 简道云协议 JSON 编解码工具。
@@ -28,12 +26,6 @@ import com.zhengshuyun.lava.json.JsonMapperFactory;
  * 同时保证请求编码和响应解码使用一致的 JSON 规则。</p>
  */
 public final class JiandaoyunJsonUtils {
-    /** 线程安全的简道云共享 JSON 编解码器。 */
-    private static final JsonCodec CODEC = new JsonCodec(JsonMapperFactory.builder()
-            .customize(builder -> builder.changeDefaultPropertyInclusion(
-                    inclusion -> inclusion.withValueInclusion(JsonInclude.Include.NON_NULL)))
-            .build());
-
     /** 禁止实例化简道云 JSON 工具。 */
     private JiandaoyunJsonUtils() {
         throw new UnsupportedOperationException("Utility class");
@@ -45,6 +37,6 @@ public final class JiandaoyunJsonUtils {
      * @return 共享编解码器
      */
     public static JsonCodec codec() {
-        return CODEC;
+        return JsonCodec.nonNullCodec();
     }
 }

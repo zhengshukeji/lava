@@ -158,12 +158,10 @@ public final class TransactionClient {
         // 1. 使用请求标识构造 V3 关单载荷，并取得已验签响应。
         transport.ensureOpen();
         ValidationUtils.requireNonNull(request, "request must not be null");
-        ClosePayload response = transport.execute(
+        ClosePayload response = transport.postWrite(
                 CLOSE_PATH,
-                HttpMethod.POST,
                 new CloseRequestPayload(request.outTradeNo(), request.tradeNo(),
                         request.operatorId()),
-                Map.of(),
                 ClosePayload.class
         );
         // 2. 对支付宝实际返回的标识逐项核对，拒绝响应与关单目标不一致。

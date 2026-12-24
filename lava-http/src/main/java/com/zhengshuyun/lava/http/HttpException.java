@@ -37,10 +37,11 @@ public final class HttpException extends RuntimeException {
 
     HttpException(HttpFailureKind kind, @Nullable String method, @Nullable String rawUrl,
                   String detail, @Nullable Throwable cause) {
-        super(format(kind, method, rawUrl, detail), cause);
+        String safeUrl = rawUrl == null ? null : HttpRedactionUtils.redactUrl(rawUrl);
+        super(format(kind, method, safeUrl, detail), cause);
         this.kind = kind;
         this.method = method;
-        this.url = rawUrl == null ? null : HttpRedactionUtils.redactUrl(rawUrl);
+        this.url = safeUrl;
     }
 
     /**
@@ -70,14 +71,18 @@ public final class HttpException extends RuntimeException {
         return url;
     }
 
-    private static String format(HttpFailureKind kind, @Nullable String method,
-                                 @Nullable String rawUrl, String detail) {
+    private static String format(
+            HttpFailureKind kind,
+            @Nullable String method,
+            @Nullable String safeUrl,
+            String detail
+    ) {
         StringBuilder result = new StringBuilder("HTTP ").append(kind);
         if (method != null) {
             result.append(" during ").append(method);
         }
-        if (rawUrl != null) {
-            result.append(' ').append(HttpRedactionUtils.redactUrl(rawUrl));
+        if (safeUrl != null) {
+            result.append(' ').append(safeUrl);
         }
         if (!detail.isBlank()) {
             result.append(": ").append(detail);

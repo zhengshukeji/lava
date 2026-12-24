@@ -39,6 +39,45 @@ public final class HttpBodyUtils {
     }
 
     /**
+     * 标记正文不可自动重放。仅关闭连接重试仍可能因 503 和 Retry-After: 0 再次发送写请求。
+     *
+     * @param body 原请求体
+     * @return 保留媒体类型、长度和写入方式的一次性请求体
+     */
+    public static HttpBody oneShot(HttpBody body) {
+        if (ValidationUtils.requireNonNull(body, "body must not be null").isOneShot()) {
+            return body;
+        }
+        RequestBody delegate = toOkHttp(body);
+        return fromOkHttp(new RequestBody() {
+            @Override
+            public MediaType contentType() {
+                return delegate.contentType();
+            }
+
+            @Override
+            public long contentLength() throws IOException {
+                return delegate.contentLength();
+            }
+
+            @Override
+            public boolean isDuplex() {
+                return delegate.isDuplex();
+            }
+
+            @Override
+            public boolean isOneShot() {
+                return true;
+            }
+
+            @Override
+            public void writeTo(okio.BufferedSink sink) throws IOException {
+                delegate.writeTo(sink);
+            }
+        });
+    }
+
+    /**
      * 创建基于字节数组的可重放请求体。
      *
      * @param value       请求正文字节，会在构建时复制
@@ -46,24 +85,8 @@ public final class HttpBodyUtils {
      * @return 传输无关请求体
      */
     public static HttpBody bytes(byte[] value, String contentType) {
-        byte[] copy = ValidationUtils.requireNonNull(value, "value must not be null").clone();
-        requireMediaType(contentType);
-        return new HttpBody() {
-            @Override
-            public void writeTo(OutputStream output) throws IOException {
-                output.write(copy);
-            }
-
-            @Override
-            public String contentType() {
-                return contentType;
-            }
-
-            @Override
-            public long contentLength() {
-                return copy.length;
-            }
-        };
+        ValidationUtils.requireNonNull(value, "value must not be null");
+        return fromOkHttp(RequestBody.create(value.clone(), requireMediaType(contentType)));
     }
 
     /**
@@ -87,7 +110,10 @@ public final class HttpBodyUtils {
     public static HttpBody text(String value, Charset charset, String contentType) {
         ValidationUtils.requireNonNull(value, "value must not be null");
         ValidationUtils.requireNonNull(charset, "charset must not be null");
-        return bytes(value.getBytes(charset), withCharset(contentType, charset));
+        ValidationUtils.requireNonNull(contentType, "contentType must not be null");
+        String type = contentType.toLowerCase(Locale.ROOT).contains("charset=")
+                ? contentType : contentType + "; charset=" + charset.name().toLowerCase(Locale.ROOT);
+        return fromOkHttp(RequestBody.create(value.getBytes(charset), requireMediaType(type)));
     }
 
     /**
@@ -108,8 +134,8 @@ public final class HttpBodyUtils {
      * @return JSON 请求体
      */
     public static HttpBody json(Object value, JsonCodec codec) {
-        return bytes(ValidationUtils.requireNonNull(codec, "codec must not be null").writeBytes(value),
-                HttpMediaTypes.APPLICATION_JSON);
+        byte[] json = ValidationUtils.requireNonNull(codec, "codec must not be null").writeBytes(value);
+        return fromOkHttp(RequestBody.create(json, MediaType.get(HttpMediaTypes.APPLICATION_JSON)));
     }
 
     /**
@@ -119,8 +145,12 @@ public final class HttpBodyUtils {
      * @return 表单请求体
      */
     public static HttpBody form(Map<String, String> values) {
+        return form(values, StandardCharsets.UTF_8);
+    }
+
+    static HttpBody form(Map<String, String> values, Charset charset) {
         ValidationUtils.requireNonNull(values, "values must not be null");
-        okhttp3.FormBody.Builder builder = new okhttp3.FormBody.Builder(StandardCharsets.UTF_8);
+        okhttp3.FormBody.Builder builder = new okhttp3.FormBody.Builder(charset);
         values.forEach(builder::add);
         return fromOkHttp(builder.build());
     }
@@ -137,8 +167,7 @@ public final class HttpBodyUtils {
         if (!Files.isRegularFile(path)) {
             throw new IllegalArgumentException("path must be a regular file");
         }
-        requireMediaType(contentType);
-        return fromOkHttp(RequestBody.create(path.toFile(), MediaType.parse(contentType)));
+        return fromOkHttp(RequestBody.create(path.toFile(), requireMediaType(contentType)));
     }
 
     /**
@@ -156,16 +185,16 @@ public final class HttpBodyUtils {
         if (length < -1L) {
             throw new IllegalArgumentException("length must be >= -1");
         }
-        requireMediaType(contentType);
-        return new HttpBody() {
+        MediaType type = requireMediaType(contentType);
+        return fromOkHttp(new RequestBody() {
             @Override
-            public void writeTo(OutputStream output) throws IOException {
-                input.transferTo(output);
+            public void writeTo(okio.BufferedSink sink) throws IOException {
+                input.transferTo(sink.outputStream());
             }
 
             @Override
-            public String contentType() {
-                return contentType;
+            public MediaType contentType() {
+                return type;
             }
 
             @Override
@@ -178,7 +207,7 @@ public final class HttpBodyUtils {
             public boolean isOneShot() {
                 return true;
             }
-        };
+        });
     }
 
     /**
@@ -230,17 +259,13 @@ public final class HttpBodyUtils {
         };
     }
 
-    private static String withCharset(String contentType, Charset charset) {
-        requireMediaType(contentType);
-        return contentType.toLowerCase(Locale.ROOT).contains("charset=")
-                ? contentType : contentType + "; charset=" + charset.name().toLowerCase(Locale.ROOT);
-    }
-
-    private static void requireMediaType(String contentType) {
+    static MediaType requireMediaType(String contentType) {
         ValidationUtils.requireNonNull(contentType, "contentType must not be null");
-        if (MediaType.parse(contentType) == null) {
+        MediaType type = MediaType.parse(contentType);
+        if (type == null) {
             throw new IllegalArgumentException("invalid content type");
         }
+        return type;
     }
 
     private static final class OkHttpBackedBody implements HttpBody {

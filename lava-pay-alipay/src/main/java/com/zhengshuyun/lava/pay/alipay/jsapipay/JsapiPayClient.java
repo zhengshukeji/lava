@@ -8,7 +8,6 @@ package com.zhengshuyun.lava.pay.alipay.jsapipay;
 import com.fasterxml.jackson.annotation.JsonIgnoreProperties;
 import com.fasterxml.jackson.annotation.JsonProperty;
 import com.zhengshuyun.lava.core.lang.ValidationUtils;
-import com.zhengshuyun.lava.http.HttpMethod;
 import com.zhengshuyun.lava.pay.alipay.exception.AlipayException;
 import com.zhengshuyun.lava.pay.alipay.internal.AlipayMoneyUtils;
 import com.zhengshuyun.lava.pay.alipay.internal.AlipayOrderUtils;
@@ -18,7 +17,6 @@ import org.jspecify.annotations.Nullable;
 
 import java.net.URI;
 import java.util.List;
-import java.util.Map;
 
 /**
  * 固定绑定异步通知地址的支付宝小程序支付（JSAPI）入口。
@@ -78,13 +76,7 @@ public final class JsapiPayClient {
         );
 
         // 2. 由传输层完成签名、发送和响应验签。
-        CreateResponse response = transport.execute(
-                CREATE_PATH,
-                HttpMethod.POST,
-                payload,
-                Map.of(),
-                CreateResponse.class
-        );
+        CreateResponse response = transport.postWrite(CREATE_PATH, payload, CreateResponse.class);
 
         // 3. 交易号是前端唤起收银台的唯一凭据，订单号必须与请求一致，防止把其他订单的响应当作本次结果。
         String tradeNo = AlipayValidationUtils.requireResponseText(response.tradeNo, "trade_no");

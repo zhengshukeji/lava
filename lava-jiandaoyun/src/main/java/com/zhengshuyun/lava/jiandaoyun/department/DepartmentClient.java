@@ -93,7 +93,7 @@ public final class DepartmentClient {
      */
     public Department create(CreateDepartmentRequest request) {
         ValidationUtils.requireNonNull(request, "request must not be null");
-        return transport.post(transport.endpoint(CREATE_PATH), new DepartmentRequestPayload(
+        return transport.postWrite(transport.endpoint(CREATE_PATH), new DepartmentRequestPayload(
                 request.deptNo(), request.name(), request.parentNo(), null), DepartmentPayload.class).department();
     }
 
@@ -105,7 +105,7 @@ public final class DepartmentClient {
      */
     public Department update(UpdateDepartmentRequest request) {
         ValidationUtils.requireNonNull(request, "request must not be null");
-        return transport.post(transport.endpoint(UPDATE_PATH), new DepartmentRequestPayload(
+        return transport.postWrite(transport.endpoint(UPDATE_PATH), new DepartmentRequestPayload(
                         request.deptNo(), request.name(), request.parentNo(), request.seq()),
                 DepartmentPayload.class).department();
     }
@@ -161,7 +161,7 @@ public final class DepartmentClient {
      * @return 设置后的主管列表
      */
     public List<Member> setManagers(long deptNo, List<String> usernames) {
-        return transport.post(transport.endpoint(MANAGER_UPDATE_PATH), new SetManagersPayload(deptNo,
+        return transport.postWrite(transport.endpoint(MANAGER_UPDATE_PATH), new SetManagersPayload(deptNo,
                         List.copyOf(ValidationUtils.requireNonNull(usernames, "usernames must not be null"))),
                 ManagersPayload.class).deptManagers();
     }

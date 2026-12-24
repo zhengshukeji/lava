@@ -180,12 +180,13 @@ public final class Trigger {
     public static Trigger cron(String expression, ZoneId zoneId) {
         String cron = requireNotBlank(expression, "expression");
         ZoneId zone = ValidationUtils.requireNonNull(zoneId, "zoneId must not be null");
-        // 在构造时解析一次，确保错误表达式在调用处失败。
-        newCronExpression(cron, zone);
+        CronExpression parsed = newCronExpression(cron, zone);
         NextFireTime calculator = afterExclusive -> {
-            CronExpression parsed = newCronExpression(cron, zone);
-            Date next = parsed.getNextValidTimeAfter(Date.from(afterExclusive));
-            return next == null ? null : next.toInstant();
+            // 同一触发器可被多个任务共享，串行访问它持有的 Quartz 表达式。
+            synchronized (parsed) {
+                Date next = parsed.getNextValidTimeAfter(Date.from(afterExclusive));
+                return next == null ? null : next.toInstant();
+            }
         };
         return new Trigger(calculator::after, calculator);
     }

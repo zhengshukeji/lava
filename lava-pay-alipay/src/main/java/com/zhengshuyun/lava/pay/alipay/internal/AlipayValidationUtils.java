@@ -6,12 +6,15 @@
 package com.zhengshuyun.lava.pay.alipay.internal;
 
 import com.zhengshuyun.lava.core.lang.ValidationUtils;
+import com.zhengshuyun.lava.core.net.IpAddressUtils;
 import com.zhengshuyun.lava.pay.alipay.exception.AlipayProtocolException;
 import com.zhengshuyun.lava.pay.alipay.exception.AlipaySecurityException;
 import com.zhengshuyun.lava.pay.alipay.exception.AlipaySecurityFailure;
 import org.jspecify.annotations.Nullable;
 
 import java.net.URI;
+import java.time.Duration;
+import java.time.LocalDateTime;
 import java.util.Locale;
 import java.util.Set;
 
@@ -51,6 +54,17 @@ public final class AlipayValidationUtils {
      */
     public static String requireSellerId(String value) {
         return ValidationUtils.requireNotBlank(value, "sellerId must not be blank");
+    }
+
+    /** 相对有效期按整分钟发送，不能与绝对截止时间同时指定。 */
+    public static @Nullable Duration requireTimeout(@Nullable LocalDateTime timeExpire, @Nullable Duration timeout) {
+        if (timeout == null) {
+            return null;
+        }
+        ValidationUtils.requireTrue(timeExpire == null, "timeExpire and timeout are mutually exclusive");
+        ValidationUtils.requireTrue(timeout.isPositive() && timeout.getNano() == 0 && timeout.getSeconds() % 60 == 0,
+                "timeout must be a positive number of whole minutes");
+        return timeout;
     }
 
     /**
@@ -124,12 +138,10 @@ public final class AlipayValidationUtils {
         ValidationUtils.requireNonNull(value, "baseUrl must not be null");
         String scheme = value.getScheme() == null ? "" : value.getScheme().toLowerCase(Locale.ROOT);
         String host = value.getHost();
-        boolean loopback = host != null && ("localhost".equalsIgnoreCase(host) || host.startsWith("127.")
-                || "[::1]".equals(host) || "::1".equals(host));
         boolean official = scheme.equals("https") && host != null
                 && OFFICIAL_OPENAPI_HOSTS.contains(host.toLowerCase(Locale.ROOT))
                 && (value.getPort() == -1 || value.getPort() == 443);
-        boolean localTest = loopback && (scheme.equals("https") || scheme.equals("http"));
+        boolean localTest = IpAddressUtils.isLoopbackHost(host) && (scheme.equals("https") || scheme.equals("http"));
         ValidationUtils.requireTrue(value.isAbsolute() && (official || localTest),
                 "baseUrl must use an official Alipay HTTPS host or a loopback test host");
         ValidationUtils.requireTrue(value.getUserInfo() == null && value.getRawQuery() == null

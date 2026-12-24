@@ -460,8 +460,8 @@ public final class WechatPayTransport implements AutoCloseable {
                 .header(WechatPayCryptoUtils.HEADER_SERIAL, wechatPayPublicKeyId)
                 .authorization(authorization)
                 .userAgent("lava-pay-wechat");
-        if (body.length > 0) {
-            builder.body(body, HttpMediaTypes.APPLICATION_JSON);
+        if (HttpMethod.POST.equals(method)) {
+            builder.body(HttpBodyUtils.oneShot(HttpBodyUtils.bytes(body, HttpMediaTypes.APPLICATION_JSON)));
         }
         return builder.build();
     }

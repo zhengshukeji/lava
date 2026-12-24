@@ -40,10 +40,8 @@ public final class HttpStatusException extends RuntimeException {
     HttpStatusException(HttpResponse response) {
         super("HTTP status " + response.statusCode() + " from " + response.metadata().url());
         statusCode = response.statusCode();
-        headers = response.headers().redacted();
-        byte[] body = response.bodyBytes();
-        int length = Math.min(body.length, MAX_ERROR_BODY_BYTES);
-        responseBody = new String(body, 0, length, response.charset());
+        headers = response.metadata().responseHeaders();
+        responseBody = response.bodyPrefix(MAX_ERROR_BODY_BYTES);
     }
 
     /**

@@ -18,6 +18,7 @@ package com.zhengshuyun.lava.http;
 
 import com.zhengshuyun.lava.core.lang.ValidationUtils;
 import com.zhengshuyun.lava.json.JsonCodec;
+import okhttp3.Response;
 import org.jspecify.annotations.Nullable;
 import tools.jackson.core.type.TypeReference;
 
@@ -31,14 +32,6 @@ import java.util.Map;
  * 已完整缓冲的 HTTP 响应；HTTP 错误状态码会正常表示。
  */
 public final class HttpResponse {
-    /**
-     * 服务端返回的 HTTP 状态码。
-     */
-    private final int code;
-    /**
-     * 服务端返回的 HTTP 状态文本。
-     */
-    private final String message;
     /**
      * 响应头快照。
      */
@@ -56,29 +49,22 @@ public final class HttpResponse {
      */
     private final HttpCallMetadata metadata;
     /**
-     * 协商后的 HTTP 协议名称。
-     */
-    private final String protocol;
-    /**
      * 用于解码 JSON 正文的客户端编解码器。
      */
     private final JsonCodec jsonCodec;
 
-    HttpResponse(int code, String message, HttpHeaders headers, byte[] body, Charset charset,
-                 HttpCallMetadata metadata, String protocol) {
-        this(code, message, headers, body, charset, metadata, protocol, JsonCodec.defaultCodec());
-    }
-
-    HttpResponse(int code, String message, HttpHeaders headers, byte[] body, Charset charset,
-                 HttpCallMetadata metadata, String protocol, JsonCodec jsonCodec) {
-        this.code = code;
-        this.message = message;
-        this.headers = headers;
-        this.body = body.clone();
-        this.charset = charset;
+    /** 正文由客户端从 Okio 独占读出，对外仍通过 bodyBytes 返回副本。 */
+    HttpResponse(
+            Response response,
+            byte[] body,
+            HttpCallMetadata metadata,
+            JsonCodec jsonCodec
+    ) {
+        this.headers = HttpHeaders.fromOkHttp(response.headers());
+        this.body = body;
+        this.charset = responseCharset(response);
         this.metadata = metadata;
-        this.protocol = protocol;
-        this.jsonCodec = ValidationUtils.requireNonNull(jsonCodec, "jsonCodec");
+        this.jsonCodec = jsonCodec;
     }
 
     /**
@@ -87,7 +73,7 @@ public final class HttpResponse {
      * @return 状态码
      */
     public int statusCode() {
-        return code;
+        return metadata.statusCode();
     }
 
     /**
@@ -96,7 +82,7 @@ public final class HttpResponse {
      * @return 状态文本
      */
     public String statusMessage() {
-        return message;
+        return metadata.statusMessage();
     }
 
     /**
@@ -105,7 +91,7 @@ public final class HttpResponse {
      * @return 2xx 时返回 true
      */
     public boolean isSuccessful() {
-        return code >= 200 && code < 300;
+        return metadata.isSuccessful();
     }
 
     /**
@@ -114,7 +100,7 @@ public final class HttpResponse {
      * @return 3xx 时返回 true
      */
     public boolean isRedirect() {
-        return code >= 300 && code < 400;
+        return statusCode() >= 300 && statusCode() < 400;
     }
 
     /**
@@ -229,6 +215,11 @@ public final class HttpResponse {
         return body.clone();
     }
 
+    /** 读取异常摘要时只解码有界前缀，避免复制整个错误响应。 */
+    String bodyPrefix(int maxBytes) {
+        return new String(body, 0, Math.min(body.length, maxBytes), charset);
+    }
+
     /**
      * 按响应字符集解码正文。
      *
@@ -272,7 +263,7 @@ public final class HttpResponse {
      * @return 协议名称
      */
     public String protocol() {
-        return protocol;
+        return metadata.protocol();
     }
 
     /**

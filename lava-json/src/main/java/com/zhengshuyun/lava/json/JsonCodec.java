@@ -16,6 +16,7 @@
 
 package com.zhengshuyun.lava.json;
 
+import com.fasterxml.jackson.annotation.JsonInclude;
 import com.zhengshuyun.lava.core.lang.ValidationUtils;
 import org.jspecify.annotations.Nullable;
 import tools.jackson.core.type.TypeReference;
@@ -67,6 +68,18 @@ public final class JsonCodec {
      */
     public static JsonCodec defaultCodec() {
         return DEFAULT;
+    }
+
+    /** 返回忽略 null 属性的共享编解码器，默认编解码器的配置保持不变。 */
+    public static JsonCodec nonNullCodec() {
+        return NonNullHolder.CODEC;
+    }
+
+    private static final class NonNullHolder {
+        static final JsonCodec CODEC = new JsonCodec(JsonMapperFactory.builder()
+                .customize(builder -> builder.changeDefaultPropertyInclusion(
+                        inclusion -> inclusion.withValueInclusion(JsonInclude.Include.NON_NULL)))
+                .build());
     }
 
     /**

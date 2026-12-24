@@ -16,7 +16,6 @@
 
 package com.zhengshuyun.lava.http;
 
-import com.zhengshuyun.lava.core.lang.ValidationUtils;
 import org.jspecify.annotations.Nullable;
 
 import java.time.Duration;
@@ -106,11 +105,7 @@ public final class SseOptions {
          * @return 当前构建器
          */
         public Builder idleTimeout(Duration value) {
-            ValidationUtils.requireNonNull(value, "idleTimeout must be non-negative");
-            if (value.isNegative()) {
-                throw new IllegalArgumentException("idleTimeout must be non-negative");
-            }
-            idleTimeout = value;
+            idleTimeout = RequestOptions.requireTimeout(value, "idleTimeout");
             return this;
         }
 

@@ -70,7 +70,7 @@ public final class RoleGroupClient {
      * @return 新建的角色组
      */
     public RoleGroup create(String name) {
-        return transport.post(transport.endpoint(CREATE_PATH), new CreatePayload(requireName(name)),
+        return transport.postWrite(transport.endpoint(CREATE_PATH), new CreatePayload(requireName(name)),
                 RoleGroupPayload.class).roleGroup();
     }
 
@@ -82,7 +82,7 @@ public final class RoleGroupClient {
      * @return 更新后的角色组
      */
     public RoleGroup update(long groupNo, String name) {
-        return transport.post(transport.endpoint(UPDATE_PATH), new UpdatePayload(groupNo, requireName(name)),
+        return transport.postWrite(transport.endpoint(UPDATE_PATH), new UpdatePayload(groupNo, requireName(name)),
                 RoleGroupPayload.class).roleGroup();
     }
 

@@ -16,9 +16,7 @@
 
 package com.zhengshuyun.lava.pay.wechat.internal;
 
-import com.fasterxml.jackson.annotation.JsonInclude;
 import com.zhengshuyun.lava.json.JsonCodec;
-import com.zhengshuyun.lava.json.JsonMapperFactory;
 
 /**
  * 微信支付协议 JSON 编解码工具。
@@ -27,12 +25,6 @@ import com.zhengshuyun.lava.json.JsonMapperFactory;
  * 避免请求模型逐个声明相同的 Jackson 注解，同时保证请求签名和字段大小校验使用一致的 JSON 规则。</p>
  */
 public final class WechatPayJsonUtils {
-    /** 线程安全的微信支付共享 JSON 编解码器。 */
-    private static final JsonCodec CODEC = new JsonCodec(JsonMapperFactory.builder()
-            .customize(builder -> builder.changeDefaultPropertyInclusion(
-                    inclusion -> inclusion.withValueInclusion(JsonInclude.Include.NON_NULL)))
-            .build());
-
     /** 禁止实例化微信支付 JSON 工具。 */
     private WechatPayJsonUtils() {
         throw new UnsupportedOperationException("Utility class");
@@ -44,6 +36,6 @@ public final class WechatPayJsonUtils {
      * @return 共享编解码器
      */
     public static JsonCodec codec() {
-        return CODEC;
+        return JsonCodec.nonNullCodec();
     }
 }

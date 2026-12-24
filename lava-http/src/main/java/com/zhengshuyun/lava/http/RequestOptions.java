@@ -25,6 +25,8 @@ import java.time.Duration;
  * 单次请求的可选覆盖项；未设置的值继承客户端配置。
  */
 public final class RequestOptions {
+    private static final RequestOptions DEFAULTS = new Builder().build();
+
     /**
      * 单次请求的连接超时覆盖值。
      */
@@ -60,7 +62,7 @@ public final class RequestOptions {
      * @return 默认请求选项
      */
     public static RequestOptions defaults() {
-        return new Builder().build();
+        return DEFAULTS;
     }
 
     /**
@@ -93,8 +95,23 @@ public final class RequestOptions {
     }
 
     boolean isDefault() {
-        return connectTimeout == null && readTimeout == null && writeTimeout == null
-                && callTimeout == null && maxBufferedResponseBytes == null;
+        return !hasIoTimeoutOverrides() && callTimeout == null && maxBufferedResponseBytes == null;
+    }
+
+    boolean hasIoTimeoutOverrides() {
+        return connectTimeout != null || readTimeout != null || writeTimeout != null;
+    }
+
+    static Duration requireTimeout(@Nullable Duration value, String name) {
+        ValidationUtils.requireNonNull(value, name + " must be non-negative");
+        ValidationUtils.requireTrue(!value.isNegative(), name + " must be non-negative");
+        return value;
+    }
+
+    static int requireBufferLimit(int value) {
+        ValidationUtils.requireTrue(value >= 0 && value != Integer.MAX_VALUE,
+                "maxBufferedResponseBytes must be between 0 and 2147483646");
+        return value;
     }
 
     /**
@@ -179,10 +196,7 @@ public final class RequestOptions {
          * @return 当前构建器
          */
         public Builder maxBufferedResponseBytes(int value) {
-            if (value < 0 || value == Integer.MAX_VALUE) {
-                throw new IllegalArgumentException("maxBufferedResponseBytes is out of range");
-            }
-            maxBufferedResponseBytes = value;
+            maxBufferedResponseBytes = requireBufferLimit(value);
             return this;
         }
 
@@ -193,14 +207,6 @@ public final class RequestOptions {
          */
         public RequestOptions build() {
             return new RequestOptions(this);
-        }
-
-        private static Duration requireTimeout(Duration value, String name) {
-            ValidationUtils.requireNonNull(value, name + " must be non-negative");
-            if (value.isNegative()) {
-                throw new IllegalArgumentException(name + " must be non-negative");
-            }
-            return value;
         }
     }
 }

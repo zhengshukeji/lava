@@ -17,6 +17,7 @@
 package com.zhengshuyun.lava.jiandaoyun.internal;
 
 import com.zhengshuyun.lava.core.lang.ValidationUtils;
+import com.zhengshuyun.lava.core.net.IpAddressUtils;
 
 import java.net.URI;
 import java.util.Locale;
@@ -85,10 +86,8 @@ public final class JiandaoyunValidationUtils {
     private static boolean isSecureOrLoopback(URI value) {
         String scheme = value.getScheme() == null ? "" : value.getScheme().toLowerCase(Locale.ROOT);
         String host = value.getHost();
-        boolean loopback = host != null && ("localhost".equalsIgnoreCase(host) || host.startsWith("127.")
-                || "[::1]".equals(host) || "::1".equals(host));
         return value.isAbsolute() && host != null
-                && (scheme.equals("https") || scheme.equals("http") && loopback);
+                && (scheme.equals("https") || scheme.equals("http") && IpAddressUtils.isLoopbackHost(host));
     }
 
     /**

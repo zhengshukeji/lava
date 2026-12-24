@@ -23,10 +23,8 @@ import org.jspecify.annotations.Nullable;
 
 import java.io.File;
 import java.net.URI;
-import java.net.URISyntaxException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Base64;
@@ -42,26 +40,11 @@ public final class HttpRequest {
      */
     private static final Charset DEFAULT_CHARSET = StandardCharsets.UTF_8;
 
-    /**
-     * 对外展示的 URL；传输时会重新基于原始相对路径解析。
-     */
+    /** 已合并查询参数的地址，保留相对路径及原始签名参数。 */
     private final String url;
-    /**
-     * 构建时的原始 URL，用于保留相对路径和 query 参数语义。
-     */
-    private final String rawUrl;
-    /**
-     * 以插入顺序保存的 query 参数变更。
-     */
-    private final List<QueryParam> queryParams;
-    /**
-     * HTTP 请求方法。
-     */
+    /** 绝对地址可直接交给 OkHttp，相对地址等客户端提供 baseUrl 后再解析。 */
+    private final @Nullable HttpUrl absoluteUrl;
     private final HttpMethod method;
-    /**
-     * 由文本和表单构建器使用的字符集。
-     */
-    private final Charset charset;
     /**
      * 请求级 HTTP 头。
      */
@@ -73,12 +56,25 @@ public final class HttpRequest {
 
     private HttpRequest(Builder builder) {
         method = builder.method;
-        charset = builder.charset;
         headers = builder.headers.build();
         body = builder.body;
-        rawUrl = builder.url;
-        queryParams = List.copyOf(builder.queryParams);
-        url = resolveUrl(builder.url, builder.queryParams);
+        URI uri = HttpUrlBuilder.parseUri(builder.url);
+        if (uri.isAbsolute()) {
+            HttpUrl parsed = HttpUrlBuilder.requireHttpUrl(uri);
+            absoluteUrl = builder.queryParams.isEmpty() ? parsed : withQuery(parsed.newBuilder(), builder.queryParams);
+            url = builder.queryParams.isEmpty() ? builder.url : absoluteUrl.toString();
+        } else {
+            absoluteUrl = null;
+            url = builder.queryParams.isEmpty() ? builder.url : renderRelativeUrl(uri, builder.queryParams);
+        }
+    }
+
+    private HttpRequest(HttpRequest source, HttpHeaders headers, @Nullable HttpBody body) {
+        method = source.method;
+        url = source.url;
+        absoluteUrl = source.absoluteUrl;
+        this.headers = headers;
+        this.body = body;
     }
 
     /**
@@ -115,8 +111,7 @@ public final class HttpRequest {
      * @return 同步响应
      */
     public HttpResponse send(HttpClient client) {
-        requireClient(client);
-        return client.send(this);
+        return ValidationUtils.requireNonNull(client, "client must not be null").send(this);
     }
 
     Request toOkHttpRequest() {
@@ -131,30 +126,25 @@ public final class HttpRequest {
         if (requestBody == null && method.requiresRequestBody()) {
             requestBody = RequestBody.create(new byte[0]);
         }
-        HttpHeaders effectiveHeaders = mergeHeaders(defaults, headers);
         return new Request.Builder()
-                .url(resolvedUrl(baseUrl))
-                .headers(effectiveHeaders.toOkHttp())
+                .url(transportUrl(baseUrl))
+                .headers(mergeHeaders(defaults, headers))
                 .method(method.name(), requestBody)
                 .build();
     }
 
     String resolvedUrl(@Nullable URI baseUrl) {
-        String resolved = resolveUrl(rawUrl, baseUrl);
-        if (queryParams.isEmpty()) {
-            return resolved;
-        }
-        HttpUrl parsed = HttpUrl.parse(resolved);
-        if (parsed == null) {
-            throw new IllegalArgumentException("url must be an HTTP or HTTPS URL");
-        }
-        HttpUrl.Builder builder = parsed.newBuilder();
-        applyQueryParams(builder, queryParams);
-        return builder.build().toString();
+        return transportUrl(baseUrl).toString();
     }
 
-    HttpHeaders effectiveHeaders(HttpHeaders defaults) {
-        return mergeHeaders(defaults, headers);
+    private HttpUrl transportUrl(@Nullable URI baseUrl) {
+        if (absoluteUrl != null) {
+            return absoluteUrl;
+        }
+        if (baseUrl == null) {
+            throw new IllegalArgumentException("relative URL requires a client baseUrl");
+        }
+        return HttpUrlBuilder.requireHttpUrl(baseUrl.resolve(url));
     }
 
     /**
@@ -165,14 +155,8 @@ public final class HttpRequest {
      * @return 带覆盖请求头的新请求
      */
     public HttpRequest withHeader(String name, String value) {
-        Builder builder = builder(rawUrl, method, charset);
-        copyQueryParams(builder);
-        builder.headers(headers);
-        if (body != null) {
-            builder.body(body);
-        }
-        builder.header(name, value);
-        return builder.build();
+        HttpHeaders updated = HttpHeaders.builder().addAll(headers).set(name, value).build();
+        return new HttpRequest(this, updated, body);
     }
 
     /**
@@ -183,11 +167,7 @@ public final class HttpRequest {
      */
     public HttpRequest withBody(HttpBody value) {
         ValidationUtils.requireNonNull(value, "body must not be null");
-        Builder builder = builder(rawUrl, method, charset);
-        copyQueryParams(builder);
-        builder.headers(headers);
-        builder.body(value);
-        return builder.build();
+        return new HttpRequest(this, headers, value);
     }
 
     /**
@@ -416,117 +396,38 @@ public final class HttpRequest {
                 + ", headers=" + headers + ']';
     }
 
-    private static void requireClient(@Nullable HttpClient client) {
-        ValidationUtils.requireNonNull(client, "client must not be null");
+    /** 仅借用 OkHttp 编码查询串，保留相对路径、已有参数和片段。 */
+    private static String renderRelativeUrl(URI uri, List<QueryParam> params) {
+        HttpUrl.Builder builder = new HttpUrl.Builder().scheme("http").host("relative.invalid")
+                .encodedQuery(uri.getRawQuery());
+        String query = withQuery(builder, params).encodedQuery();
+        String raw = uri.toString();
+        int end = raw.length();
+        if (uri.getRawFragment() != null) end -= uri.getRawFragment().length() + 1;
+        int start = uri.getRawQuery() == null ? end : raw.indexOf('?');
+        return raw.substring(0, start) + "?" + query + raw.substring(end);
     }
 
-    private static String resolveUrl(String rawUrl, List<QueryParam> queryParams) {
-        HttpUrl parsed = HttpUrl.parse(rawUrl);
-        if (parsed == null) {
-            // 相对路径允许在 HttpClient 的 baseUrl 上解析；此处只校验 URI 语法。
-            try {
-                URI value = new URI(rawUrl);
-                if (value.isAbsolute() && !("http".equalsIgnoreCase(value.getScheme())
-                        || "https".equalsIgnoreCase(value.getScheme()))) {
-                    throw new IllegalArgumentException("url must use HTTP or HTTPS");
-                }
-                if (value.isAbsolute()) {
-                    throw new IllegalArgumentException("url must be a valid HTTP or HTTPS URL");
-                }
-                if (!queryParams.isEmpty()) {
-                    return renderRelativeUrl(rawUrl, queryParams);
-                }
-            } catch (URISyntaxException exception) {
-                throw new IllegalArgumentException("url must be a valid URI", exception);
-            }
-            return rawUrl;
-        }
-        requireHttpScheme(parsed);
-        if (queryParams.isEmpty()) {
-            return rawUrl;
-        }
-        HttpUrl.Builder builder = parsed.newBuilder();
-        applyQueryParams(builder, queryParams);
-        return builder.build().toString();
-    }
-
-    /**
-     * 在不改变相对路径语义的前提下渲染请求级 query 参数。
-     */
-    private static String renderRelativeUrl(String rawUrl, List<QueryParam> queryParams) {
-        int fragmentStart = rawUrl.indexOf('#');
-        String fragment = fragmentStart < 0 ? "" : rawUrl.substring(fragmentStart);
-        String withoutFragment = fragmentStart < 0 ? rawUrl : rawUrl.substring(0, fragmentStart);
-        int queryStart = withoutFragment.indexOf('?');
-        String path = queryStart < 0 ? withoutFragment : withoutFragment.substring(0, queryStart);
-        String existingQuery = queryStart < 0 ? "" : withoutFragment.substring(queryStart + 1);
-        HttpUrl synthetic = HttpUrl.parse("http://relative.invalid/?" + existingQuery);
-        if (synthetic == null) {
-            throw new IllegalArgumentException("url must be a valid URI");
-        }
-        HttpUrl.Builder builder = synthetic.newBuilder();
-        applyQueryParams(builder, queryParams);
-        String encodedQuery = builder.build().encodedQuery();
-        return path + (encodedQuery == null ? "" : "?" + encodedQuery) + fragment;
-    }
-
-    private static void applyQueryParams(HttpUrl.Builder builder, List<QueryParam> queryParams) {
-        for (QueryParam param : queryParams) {
+    private static HttpUrl withQuery(HttpUrl.Builder builder, List<QueryParam> params) {
+        for (QueryParam param : params) {
             if (param.replace) {
-                builder.removeAllQueryParameters(param.name);
-            }
-            builder.addQueryParameter(param.name, param.value);
-        }
-    }
-
-    private void copyQueryParams(Builder builder) {
-        for (QueryParam param : queryParams) {
-            if (param.replace) {
-                builder.queryParam(param.name, param.value);
+                builder.setQueryParameter(param.name, param.value);
             } else {
-                builder.addQueryParam(param.name, param.value);
-            }
-        }
-    }
-
-    private static String resolveUrl(String rawUrl, @Nullable URI baseUrl) {
-        URI value;
-        try {
-            value = new URI(rawUrl);
-        } catch (URISyntaxException exception) {
-            throw new IllegalArgumentException("url must be a valid URI", exception);
-        }
-        if (!value.isAbsolute()) {
-            if (baseUrl == null) {
-                throw new IllegalArgumentException("relative URL requires a client baseUrl");
-            }
-            value = baseUrl.resolve(value);
-        }
-        HttpUrl parsed = HttpUrl.parse(value.toString());
-        if (parsed == null) {
-            throw new IllegalArgumentException("url must be an HTTP or HTTPS URL");
-        }
-        requireHttpScheme(parsed);
-        return parsed.toString();
-    }
-
-    private static void requireHttpScheme(HttpUrl url) {
-        if (!url.isHttps() && !"http".equalsIgnoreCase(url.scheme())) {
-            throw new IllegalArgumentException("url must use HTTP or HTTPS");
-        }
-    }
-
-    private static HttpHeaders mergeHeaders(HttpHeaders defaults, HttpHeaders request) {
-        HttpHeaders.Builder builder = HttpHeaders.builder();
-        builder.addAll(defaults);
-        for (String name : request.names()) {
-            // 请求级同名头完整覆盖默认值，同时保留该名称的多值语义。
-            builder.remove(name);
-            for (String value : request.values(name)) {
-                builder.add(name, value);
+                builder.addQueryParameter(param.name, param.value);
             }
         }
         return builder.build();
+    }
+
+    private static Headers mergeHeaders(HttpHeaders defaults, HttpHeaders request) {
+        if (defaults.isEmpty()) return request.toOkHttp();
+        if (request.isEmpty()) return defaults.toOkHttp();
+        // 两组请求头在构建时均已校验。同名默认值整体移除，请求多值按原顺序追加。
+        Headers.Builder merged = defaults.toOkHttp().newBuilder();
+        for (String name : request.names()) {
+            merged.removeAll(name);
+        }
+        return merged.addAll(request.toOkHttp()).build();
     }
 
     private record QueryParam(String name, @Nullable String value, boolean replace) {
@@ -539,7 +440,7 @@ public final class HttpRequest {
         private final String url;
         private final HttpMethod method;
         private final Charset charset;
-        private final HttpHeaders.Builder headers = HttpHeaders.builder();
+        private HttpHeaders.Builder headers = HttpHeaders.builder();
         private final List<QueryParam> queryParams = new ArrayList<>();
         private @Nullable HttpBody body;
 
@@ -583,11 +484,7 @@ public final class HttpRequest {
          * @return 当前构建器
          */
         public Builder headers(HttpHeaders headers) {
-            ValidationUtils.requireNonNull(headers, "headers must not be null");
-            for (String name : List.copyOf(this.headers.build().names())) {
-                this.headers.remove(name);
-            }
-            this.headers.addAll(headers);
+            this.headers = HttpHeaders.builder().addAll(headers);
             return this;
         }
 
@@ -731,7 +628,7 @@ public final class HttpRequest {
          */
         public Builder body(String value, String contentType) {
             ValidationUtils.requireNonNull(value, "body must not be null");
-            return body(HttpBodyUtils.bytes(value.getBytes(charset), contentType));
+            return okHttpBody(RequestBody.create(value.getBytes(charset), HttpBodyUtils.requireMediaType(contentType)));
         }
 
         /**
@@ -784,10 +681,7 @@ public final class HttpRequest {
          * @return 当前构建器
          */
         public Builder formBody(Map<String, String> params) {
-            ValidationUtils.requireNonNull(params, "params must not be null");
-            FormBody.Builder form = new FormBody.Builder(charset);
-            params.forEach(form::add);
-            return body(HttpBodyUtils.fromOkHttp(form.build()));
+            return body(HttpBodyUtils.form(params, charset));
         }
 
         /**
@@ -797,8 +691,7 @@ public final class HttpRequest {
          * @return 当前构建器
          */
         public Builder multipartBody(MultipartBuilder multipart) {
-            ValidationUtils.requireNonNull(multipart, "multipart must not be null");
-            return body(HttpBodyUtils.fromOkHttp(multipart.build()));
+            return body(HttpBodyUtils.multipart(multipart));
         }
 
         Builder okHttpBody(RequestBody body) {
@@ -870,9 +763,6 @@ public final class HttpRequest {
          */
         public MultipartBuilder addFile(String name, Path path, String contentType) {
             ValidationUtils.requireNonNull(path, "path must not be null");
-            if (!Files.isRegularFile(path)) {
-                throw new IllegalArgumentException("path must be a regular file");
-            }
             return addFile(name, path.toFile(), contentType);
         }
 
@@ -900,7 +790,8 @@ public final class HttpRequest {
             if (!file.isFile()) {
                 throw new IllegalArgumentException("file must be a regular file");
             }
-            delegate.addFormDataPart(name, file.getName(), RequestBody.create(file, requireMediaType(contentType)));
+            RequestBody body = RequestBody.create(file, HttpBodyUtils.requireMediaType(contentType));
+            delegate.addFormDataPart(name, file.getName(), body);
             return this;
         }
 
@@ -929,21 +820,12 @@ public final class HttpRequest {
                                         byte[] data, String contentType) {
             ValidationUtils.requireNonNull(data, "data must not be null");
             delegate.addFormDataPart(name, filename,
-                    RequestBody.create(data.clone(), requireMediaType(contentType)));
+                    RequestBody.create(data.clone(), HttpBodyUtils.requireMediaType(contentType)));
             return this;
         }
 
         MultipartBody build() {
             return delegate.build();
         }
-    }
-
-    private static MediaType requireMediaType(@Nullable String contentType) {
-        ValidationUtils.requireNonNull(contentType, "contentType must not be null");
-        MediaType result = MediaType.parse(contentType);
-        if (result == null) {
-            throw new IllegalArgumentException("invalid content type");
-        }
-        return result;
     }
 }

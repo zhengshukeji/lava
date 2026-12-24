@@ -17,28 +17,25 @@
 package com.zhengshuyun.lava.http;
 
 import com.zhengshuyun.lava.core.lang.ValidationUtils;
+import okhttp3.Headers;
 import org.jspecify.annotations.Nullable;
 
 import java.util.*;
+import java.util.regex.Pattern;
 
 /**
- * 不可变且保持插入顺序的 HTTP 请求头。
- *
- * <p>请求头名称按大小写不敏感规则查找；名称和值都会在到达传输层前校验。
- * 请求头值有意只接受可见 ASCII 字符和水平制表符；这可拒绝 CR/LF 注入、控制字符
- * 以及含义不明确的非 ASCII 线缆编码。</p>
+ * 保留插入顺序和同名多值的不可变 HTTP 头。请求头在写入时校验，响应头直接复用 OkHttp 的解析结果。
  */
 public final class HttpHeaders {
 
-    private static final HttpHeaders EMPTY = new HttpHeaders(List.of());
+    private static final HttpHeaders EMPTY = new HttpHeaders(new Headers.Builder().build());
+    // OkHttp 允许名称包含冒号等分隔符，发送时仍限定为 HTTP token。
+    private static final Pattern NAME = Pattern.compile("[a-zA-Z0-9!#$%&'*+.^_`|~-]+");
+    private static final Pattern LOG_CONTROL = Pattern.compile("[\\p{Cc}\\p{Zl}\\p{Zp}&&[^\\t]]");
+    private final Headers delegate;
 
-    /**
-     * 交替存放的名称和值条目。
-     */
-    private final List<String> namesAndValues;
-
-    private HttpHeaders(List<String> namesAndValues) {
-        this.namesAndValues = List.copyOf(namesAndValues);
+    private HttpHeaders(Headers delegate) {
+        this.delegate = delegate;
     }
 
     /**
@@ -78,19 +75,14 @@ public final class HttpHeaders {
     }
 
     /**
-     * 按大小写不敏感规则查找首个同名请求头的值。
+     * 按大小写不敏感规则查找同名请求头的最后一个值。
      *
      * @param name 请求头名称
-     * @return 首个匹配的值，不存在时返回 {@code null}
+     * @return 最后一个匹配的值，不存在时返回 {@code null}
      */
     public @Nullable String get(String name) {
-        requireName(name);
-        for (int index = namesAndValues.size() - 2; index >= 0; index -= 2) {
-            if (namesAndValues.get(index).equalsIgnoreCase(name)) {
-                return namesAndValues.get(index + 1);
-            }
-        }
-        return null;
+        ValidationUtils.requireNonNull(name, "header name must not be null");
+        return delegate.get(name);
     }
 
     /**
@@ -100,14 +92,8 @@ public final class HttpHeaders {
      * @return 按插入顺序排列的全部匹配值，可能为空列表
      */
     public List<String> values(String name) {
-        requireName(name);
-        List<String> result = new ArrayList<>();
-        for (int index = 0; index < namesAndValues.size(); index += 2) {
-            if (namesAndValues.get(index).equalsIgnoreCase(name)) {
-                result.add(namesAndValues.get(index + 1));
-            }
-        }
-        return List.copyOf(result);
+        ValidationUtils.requireNonNull(name, "header name must not be null");
+        return delegate.values(name);
     }
 
     /**
@@ -128,8 +114,8 @@ public final class HttpHeaders {
     public Set<String> names() {
         Set<String> canonical = new LinkedHashSet<>();
         Set<String> result = new LinkedHashSet<>();
-        for (int index = 0; index < namesAndValues.size(); index += 2) {
-            String name = namesAndValues.get(index);
+        for (int index = 0; index < size(); index++) {
+            String name = name(index);
             if (canonical.add(name.toLowerCase(Locale.ROOT))) {
                 result.add(name);
             }
@@ -143,7 +129,7 @@ public final class HttpHeaders {
      * @return 名称/值对的数量
      */
     public int size() {
-        return namesAndValues.size() / 2;
+        return delegate.size();
     }
 
     /**
@@ -152,7 +138,7 @@ public final class HttpHeaders {
      * @return 不含请求头时返回 true
      */
     public boolean isEmpty() {
-        return namesAndValues.isEmpty();
+        return size() == 0;
     }
 
     /**
@@ -163,7 +149,7 @@ public final class HttpHeaders {
      */
     public String name(int index) {
         checkIndex(index);
-        return namesAndValues.get(index * 2);
+        return delegate.name(index);
     }
 
     /**
@@ -174,7 +160,7 @@ public final class HttpHeaders {
      */
     public String value(int index) {
         checkIndex(index);
-        return namesAndValues.get(index * 2 + 1);
+        return delegate.value(index);
     }
 
     /**
@@ -186,29 +172,25 @@ public final class HttpHeaders {
         if (isEmpty()) {
             return this;
         }
-        Builder builder = builder();
+        Headers.Builder result = new Headers.Builder();
         for (int index = 0; index < size(); index++) {
             String name = name(index);
-            builder.add(name, HttpRedactionUtils.redactHeaderValue(name, value(index)));
+            // 诊断副本跳过异常名称，保留响应中的中文文件名。转发为请求头仍须逐项通过 add。
+            if (NAME.matcher(name).matches()) {
+                String value = value(index);
+                result.addUnsafeNonAscii(name, LOG_CONTROL.matcher(value).find()
+                        ? HttpRedactionUtils.REDACTED : HttpRedactionUtils.redactHeaderValue(name, value));
+            }
         }
-        return builder.build();
+        return fromOkHttp(result.build());
     }
 
-    static HttpHeaders fromOkHttp(okhttp3.Headers headers) {
-        Builder builder = builder();
-        for (int index = 0; index < headers.size(); index++) {
-            builder.add(headers.name(index), headers.value(index));
-        }
-        return builder.build();
+    static HttpHeaders fromOkHttp(Headers headers) {
+        return headers.size() == 0 ? EMPTY : new HttpHeaders(headers);
     }
 
-    okhttp3.Headers toOkHttp() {
-        okhttp3.Headers.Builder builder = new okhttp3.Headers.Builder();
-        for (int index = 0; index < size(); index++) {
-            // 值在插入时已校验，因此使用常规的安全 OkHttp API 即可。
-            builder.add(name(index), value(index));
-        }
-        return builder.build();
+    Headers toOkHttp() {
+        return delegate;
     }
 
     private void checkIndex(int index) {
@@ -219,42 +201,19 @@ public final class HttpHeaders {
 
     private static void requireName(@Nullable String name) {
         ValidationUtils.requireNonNull(name, "header name must not be null");
-        if (name.isEmpty()) {
-            throw new IllegalArgumentException("header name must not be empty");
+        if (!NAME.matcher(name).matches()) {
+            throw new IllegalArgumentException("invalid HTTP header name");
         }
-        for (int index = 0; index < name.length(); index++) {
-            char c = name.charAt(index);
-            if (!isTokenCharacter(c)) {
-                throw new IllegalArgumentException("invalid HTTP header name");
-            }
-        }
-    }
-
-    private static void requireValue(@Nullable String value) {
-        ValidationUtils.requireNonNull(value, "header value must not be null");
-        for (int index = 0; index < value.length(); index++) {
-            char c = value.charAt(index);
-            if (c != '\t' && (c < 0x20 || c > 0x7e)) {
-                throw new IllegalArgumentException("invalid HTTP header value");
-            }
-        }
-    }
-
-    private static boolean isTokenCharacter(char c) {
-        return (c >= 'a' && c <= 'z')
-                || (c >= 'A' && c <= 'Z')
-                || (c >= '0' && c <= '9')
-                || "!#$%&'*+-.^_`|~".indexOf(c) >= 0;
     }
 
     @Override
     public boolean equals(@Nullable Object object) {
-        return object instanceof HttpHeaders other && namesAndValues.equals(other.namesAndValues);
+        return object instanceof HttpHeaders other && delegate.equals(other.delegate);
     }
 
     @Override
     public int hashCode() {
-        return namesAndValues.hashCode();
+        return delegate.hashCode();
     }
 
     /**
@@ -263,11 +222,9 @@ public final class HttpHeaders {
     @Override
     public String toString() {
         StringBuilder result = new StringBuilder();
-        for (int index = 0; index < size(); index++) {
-            String name = name(index);
-            result.append(name).append(": ")
-                    .append(HttpRedactionUtils.redactHeaderValue(name, value(index)))
-                    .append('\n');
+        HttpHeaders safe = redacted();
+        for (int index = 0; index < safe.size(); index++) {
+            result.append(safe.name(index)).append(": ").append(safe.value(index)).append('\n');
         }
         return result.toString();
     }
@@ -276,7 +233,7 @@ public final class HttpHeaders {
      * {@link HttpHeaders} 的构建器；名称和值在插入时即校验。
      */
     public static final class Builder {
-        private final List<String> namesAndValues = new ArrayList<>();
+        private final Headers.Builder delegate = new Headers.Builder();
 
         private Builder() {
         }
@@ -289,10 +246,22 @@ public final class HttpHeaders {
          * @return 当前构建器
          */
         public Builder add(String name, String value) {
+            return put(name, value, false);
+        }
+
+        private Builder put(String name, String value, boolean replace) {
             requireName(name);
-            requireValue(value);
-            namesAndValues.add(name);
-            namesAndValues.add(value);
+            ValidationUtils.requireNonNull(value, "header value must not be null");
+            try {
+                if (replace) {
+                    delegate.set(name, value);
+                } else {
+                    delegate.add(name, value);
+                }
+            } catch (IllegalArgumentException exception) {
+                // OkHttp 的异常文本可能包含自定义鉴权头的原值。
+                throw new IllegalArgumentException("invalid HTTP header value");
+            }
             return this;
         }
 
@@ -304,10 +273,7 @@ public final class HttpHeaders {
          * @return 当前构建器
          */
         public Builder set(String name, String value) {
-            requireName(name);
-            requireValue(value);
-            remove(name);
-            return add(name, value);
+            return put(name, value, true);
         }
 
         /**
@@ -318,12 +284,7 @@ public final class HttpHeaders {
          */
         public Builder remove(String name) {
             requireName(name);
-            for (int index = namesAndValues.size() - 2; index >= 0; index -= 2) {
-                if (namesAndValues.get(index).equalsIgnoreCase(name)) {
-                    namesAndValues.remove(index + 1);
-                    namesAndValues.remove(index);
-                }
-            }
+            delegate.removeAll(name);
             return this;
         }
 
@@ -359,7 +320,7 @@ public final class HttpHeaders {
          * @return 新的请求头实例；不含任何条目时返回空实例
          */
         public HttpHeaders build() {
-            return namesAndValues.isEmpty() ? EMPTY : new HttpHeaders(namesAndValues);
+            return fromOkHttp(delegate.build());
         }
     }
 }

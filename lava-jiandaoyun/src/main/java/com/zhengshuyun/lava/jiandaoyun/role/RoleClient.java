@@ -77,7 +77,7 @@ public final class RoleClient {
      * @return 新建的角色
      */
     public Role create(long groupNo, String name) {
-        return transport.post(transport.endpoint(CREATE_PATH), new RoleRequestPayload(
+        return transport.postWrite(transport.endpoint(CREATE_PATH), new RoleRequestPayload(
                 null, groupNo, JiandaoyunValidationUtils.requireNotBlank(name, "name")
         ), RolePayload.class).role();
     }
@@ -91,7 +91,7 @@ public final class RoleClient {
      * @return 更新后的角色
      */
     public Role update(long roleNo, long groupNo, @Nullable String name) {
-        return transport.post(transport.endpoint(UPDATE_PATH), new RoleRequestPayload(roleNo, groupNo, name),
+        return transport.postWrite(transport.endpoint(UPDATE_PATH), new RoleRequestPayload(roleNo, groupNo, name),
                 RolePayload.class).role();
     }
 

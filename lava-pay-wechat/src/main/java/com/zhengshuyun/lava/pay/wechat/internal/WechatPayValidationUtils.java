@@ -17,6 +17,7 @@
 package com.zhengshuyun.lava.pay.wechat.internal;
 
 import com.zhengshuyun.lava.core.lang.ValidationUtils;
+import com.zhengshuyun.lava.core.net.IpAddressUtils;
 
 import java.net.URI;
 import java.net.URISyntaxException;
@@ -159,7 +160,7 @@ public final class WechatPayValidationUtils {
         String host = value.getHost() == null ? "" : value.getHost().toLowerCase(Locale.ROOT);
         boolean official = scheme.equals("https") && OFFICIAL_API_HOSTS.contains(host)
                 && (value.getPort() == -1 || value.getPort() == 443);
-        boolean localTest = isLoopback(host) && (scheme.equals("https") || scheme.equals("http"));
+        boolean localTest = IpAddressUtils.isLoopbackHost(host) && (scheme.equals("https") || scheme.equals("http"));
         ValidationUtils.requireTrue(value.isAbsolute() && (official || localTest),
                 name + " must use an official WeChat Pay HTTPS host or a loopback test host");
         ValidationUtils.requireTrue(value.getRawQuery() == null && value.getRawFragment() == null
@@ -170,10 +171,5 @@ public final class WechatPayValidationUtils {
                 name + " must not contain a path");
         String text = value.toString();
         return URI.create(text.endsWith("/") ? text : text + '/');
-    }
-
-    private static boolean isLoopback(String host) {
-        return "localhost".equalsIgnoreCase(host) || host.startsWith("127.")
-                || "[::1]".equals(host) || "::1".equals(host);
     }
 }

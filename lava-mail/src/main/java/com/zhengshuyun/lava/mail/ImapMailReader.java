@@ -86,21 +86,37 @@ final class ImapMailReader {
             throw new MailException(MailFailureKind.PROTOCOL, "mailbox did not provide UIDVALIDITY");
         }
         long beforeUid = startingUid(uidFolder, folderName, uidValidity, query.cursor());
+        int count = folder.getMessageCount();
+        if (count == 0 || beforeUid <= 1) {
+            return new MailPage<>(List.of(), null);
+        }
+
+        FetchProfile profile = new FetchProfile();
+        profile.add(UIDFolder.FetchProfileItem.UID);
+        profile.add(FetchProfile.Item.ENVELOPE);
+        profile.add(FetchProfile.Item.FLAGS);
+        profile.add(FetchProfile.Item.CONTENT_INFO);
+        profile.add("Message-ID");
+
         List<MailMessageSummary> result = new ArrayList<>(query.pageSize());
-        while (beforeUid > 1) {
-            // 只按固定宽度向更旧 UID 扫描，避免一次把整个邮箱的 Message 对象载入内存。
+        int sequenceEnd = -1;
+        while (beforeUid > 1 && sequenceEnd != 0) {
+            Message[] batch;
             long high = beforeUid - 1;
-            long low = Math.max(1, high - FETCH_BATCH_SIZE + 1);
-            Message[] batch = uidFolder.getMessagesByUID(low, high);
-            if (batch == null || batch.length == 0) {
-                beforeUid = low;
-                continue;
+            if (sequenceEnd < 0) {
+                // 正常邮箱直接按 UID 取一批。遇到空段后只定位一次，避免反复请求空的 UID 区间。
+                beforeUid = Math.max(1, beforeUid - FETCH_BATCH_SIZE);
+                batch = uidFolder.getMessagesByUID(beforeUid, high);
+                if (batch == null || batch.length == 0) {
+                    sequenceEnd = lastSequenceBefore(folder, uidFolder, count, beforeUid);
+                    continue;
+                }
+            } else {
+                // 序号仅在当前打开的文件夹内用于分批读取，对外游标始终使用 UID。
+                int first = Math.max(1, sequenceEnd - FETCH_BATCH_SIZE + 1);
+                batch = folder.getMessages(first, sequenceEnd);
+                sequenceEnd = first - 1;
             }
-            FetchProfile profile = new FetchProfile();
-            profile.add(FetchProfile.Item.ENVELOPE);
-            profile.add(FetchProfile.Item.FLAGS);
-            profile.add(FetchProfile.Item.CONTENT_INFO);
-            profile.add("Message-ID");
             folder.fetch(batch, profile);
 
             List<MessageWithUid> ordered = new ArrayList<>(batch.length);
@@ -112,7 +128,7 @@ final class ImapMailReader {
                                 MailFailureKind.PROTOCOL,
                                 "mailbox returned an out-of-range message UID");
                     }
-                    if (MailMessageId.validUid(uid) && uid < beforeUid) {
+                    if (MailMessageId.validUid(uid) && uid <= high) {
                         ordered.add(new MessageWithUid(message, uid));
                     }
                 }
@@ -132,9 +148,31 @@ final class ImapMailReader {
                     return new MailPage<>(result, next);
                 }
             }
-            beforeUid = low;
+            if (sequenceEnd >= 0 && !ordered.isEmpty()) {
+                beforeUid = ordered.getLast().uid();
+            }
         }
         return new MailPage<>(result, null);
+    }
+
+    /** IMAP 序号按 UID 递增，二分定位空段之前最后一封邮件的序号，0 表示没有更早的邮件。 */
+    private static int lastSequenceBefore(Folder folder, UIDFolder uidFolder, int count, long beforeUid)
+            throws MessagingException {
+        int low = 0;
+        int high = (int) Math.min(count, beforeUid - 1);
+        while (low < high) {
+            int mid = (low + high + 1) >>> 1;
+            long uid = uidFolder.getUID(folder.getMessage(mid));
+            if (!MailMessageId.validUid(uid)) {
+                throw new MailException(MailFailureKind.PROTOCOL, "mailbox returned an invalid message UID");
+            }
+            if (uid < beforeUid) {
+                low = mid;
+            } else {
+                high = mid - 1;
+            }
+        }
+        return low;
     }
 
     private static long startingUid(

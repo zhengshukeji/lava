@@ -77,14 +77,11 @@ final class HttpRedactionUtils {
      * 判断请求头或查询参数名称是否敏感。
      */
     static boolean isSensitiveName(String name) {
-        StringBuilder compact = new StringBuilder(name.length());
-        for (int index = 0; index < name.length(); index++) {
-            char character = name.charAt(index);
-            if (Character.isLetterOrDigit(character)) {
-                compact.append(Character.toLowerCase(character));
-            }
-        }
-        String normalized = compact.toString();
+        return isSensitiveName(logicalWords(name));
+    }
+
+    private static boolean isSensitiveName(List<String> words) {
+        String normalized = String.join("", words);
         for (String suffix : SENSITIVE_SUFFIXES) {
             if (normalized.endsWith(suffix)) {
                 return true;
@@ -94,7 +91,6 @@ final class HttpRedactionUtils {
             return true;
         }
 
-        List<String> words = logicalWords(name);
         for (int index = 0; index < words.size(); index++) {
             String word = words.get(index);
             if (SENSITIVE_WORDS.contains(word)) {
@@ -112,7 +108,8 @@ final class HttpRedactionUtils {
      * 返回请求头值的诊断形式：敏感头整体替换，携带 URL 的头按 URL 规则脱敏，其余原样返回。
      */
     static String redactHeaderValue(String name, String value) {
-        if (isSensitiveName(name)) {
+        List<String> words = logicalWords(name);
+        if (isSensitiveName(words)) {
             return REDACTED;
         }
         String normalized = name.toLowerCase(Locale.ROOT);
@@ -125,7 +122,7 @@ final class HttpRedactionUtils {
                     ? value.substring(0, matcher.end()) + redactReference(value.substring(matcher.end()).strip())
                     : value;
         }
-        if (URL_VALUED_HEADERS.contains(normalized) || endsWithUrlWord(name)) {
+        if (URL_VALUED_HEADERS.contains(normalized) || endsWithUrlWord(words)) {
             return redactReference(value);
         }
         return value;
@@ -222,8 +219,8 @@ final class HttpRedactionUtils {
             while (end < query.length() && query.charAt(end) != '&' && query.charAt(end) != ';') {
                 end++;
             }
-            int equals = query.indexOf('=', start);
-            if (equals < 0 || equals > end) {
+            int equals = query.indexOf('=', start, end);
+            if (equals < 0) {
                 equals = end;
             }
             String rawName = query.substring(start, equals);
@@ -252,8 +249,7 @@ final class HttpRedactionUtils {
         }
     }
 
-    private static boolean endsWithUrlWord(String name) {
-        List<String> words = logicalWords(name);
+    private static boolean endsWithUrlWord(List<String> words) {
         if (words.isEmpty()) {
             return false;
         }

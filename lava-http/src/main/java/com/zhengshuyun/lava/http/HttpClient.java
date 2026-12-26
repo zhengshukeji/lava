@@ -292,7 +292,8 @@ public final class HttpClient implements AutoCloseable {
         ValidationUtils.requireNonNull(listener, "listener must not be null");
         ensureOpen();
 
-        HttpRequest effective = request;
+        // 仅关闭连接重试仍可能在 503 且 Retry-After 为 0 时重发 SSE POST。
+        HttpRequest effective = request.withOneShotPostBody();
         // 显式指定 Accept，避免服务端按普通 HTTP 响应协商；调用方自己的请求头优先
         if (!effective.headers().contains(HttpHeaderNames.ACCEPT)) {
             effective = effective.withHeader(HttpHeaderNames.ACCEPT, "text/event-stream");
@@ -311,7 +312,7 @@ public final class HttpClient implements AutoCloseable {
         }
 
         try {
-            // SSE 请求默认不可重放，禁止 OkHttp 在底层静默重试；空闲超时由 readTimeout 实现
+            // 关闭连接失败重试，空闲超时由 readTimeout 实现。
             OkHttpClient callClient = okHttpClient.newBuilder()
                     .retryOnConnectionFailure(false)
                     .readTimeout(options.idleTimeout())

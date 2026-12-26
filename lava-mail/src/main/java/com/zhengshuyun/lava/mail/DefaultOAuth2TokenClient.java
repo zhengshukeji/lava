@@ -67,7 +67,7 @@ final class DefaultOAuth2TokenClient implements OAuth2TokenClient {
         ValidationUtils.requireNonNull(credential, "credential");
         ValidationUtils.requireNonNull(clock, "clock");
         HttpRequest request = HttpRequest.post(credential.tokenEndpoint().toString())
-                .formBody(form(credential))
+                .body(refreshTokenBody(credential))
                 .build();
         HttpResponse response;
         try {
@@ -114,7 +114,7 @@ final class DefaultOAuth2TokenClient implements OAuth2TokenClient {
         http.close();
     }
 
-    private static Map<String, String> form(OAuth2RefreshTokenCredential credential) {
+    private static HttpBody refreshTokenBody(OAuth2RefreshTokenCredential credential) {
         Map<String, String> values = new LinkedHashMap<>();
         values.put("grant_type", "refresh_token");
         values.put("client_id", credential.clientId());
@@ -123,7 +123,7 @@ final class DefaultOAuth2TokenClient implements OAuth2TokenClient {
         if (credential.clientSecret() != null) {
             values.put("client_secret", credential.clientSecret());
         }
-        return Map.copyOf(values);
+        return HttpBodyUtils.oneShot(HttpBodyUtils.form(values));
     }
 
     private static @Nullable Instant expiry(Clock clock, @Nullable Long expiresIn) {

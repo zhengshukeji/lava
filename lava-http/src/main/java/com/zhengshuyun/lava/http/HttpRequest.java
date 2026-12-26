@@ -170,6 +170,15 @@ public final class HttpRequest {
         return new HttpRequest(this, headers, value);
     }
 
+    /** 禁止自动重发 POST，包括未显式设置正文时由传输层补齐的空正文。 */
+    HttpRequest withOneShotPostBody() {
+        if (!HttpMethod.POST.equals(method)) {
+            return this;
+        }
+        HttpBody postBody = body == null ? HttpBodyUtils.fromOkHttp(RequestBody.EMPTY) : body;
+        return withBody(HttpBodyUtils.oneShot(postBody));
+    }
+
     /**
      * 创建指定 URL 和方法的请求构建器。
      *

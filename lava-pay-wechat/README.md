@@ -204,33 +204,62 @@ latest.requireRefund(
 
 ## 回调通知
 
-通知解析器不依赖 Web 框架。调用方需要把四个 `Wechatpay-*` 请求头转换为 `lava-http` 的 `HttpHeaders`，并传入未经修改的
-原始请求正文：
+支付和退款使用各自的回调地址。每次请求先构造 `lava-http` 的 `HttpHeaders`，再按回调地址选用对应的解析器。
+`rawRequestBody` 应保留收到的原始字节，不能先解析再序列化。
+
+### 读取请求头
+
+以下示例中的 `requestHeader` 由应用实现。四个必填头缺失或签名相关请求头重复时应拒绝请求。
+`Wechatpay-Signature-Type` 是可选头，有值时才传入。
 
 ```java
-HttpHeaders headers = HttpHeaders.of(
-        "Wechatpay-Serial", requestHeader("Wechatpay-Serial"),
-        "Wechatpay-Signature", requestHeader("Wechatpay-Signature"),
-        "Wechatpay-Timestamp", requestHeader("Wechatpay-Timestamp"),
-        "Wechatpay-Nonce", requestHeader("Wechatpay-Nonce"),
-        "Wechatpay-Signature-Type", requestHeader("Wechatpay-Signature-Type"));
+HttpHeaders.Builder builder = HttpHeaders.builder()
+        .add("Wechatpay-Serial", requestHeader("Wechatpay-Serial"))
+        .add("Wechatpay-Signature", requestHeader("Wechatpay-Signature"))
+        .add("Wechatpay-Timestamp", requestHeader("Wechatpay-Timestamp"))
+        .add("Wechatpay-Nonce", requestHeader("Wechatpay-Nonce"));
+String signatureType = requestHeader("Wechatpay-Signature-Type");
+if (signatureType != null && !signatureType.isBlank()) {
+    builder.add("Wechatpay-Signature-Type", signatureType);
+}
+HttpHeaders headers = builder.build();
+```
 
+### 支付通知
+
+在 `/wechat/transaction-notify` 中，用后端可信订单记录核对应用、订单号和金额。示例金额单位为分。
+
+```java
 TransactionNotification notification =
         client.notifications().parseTransaction(headers, rawRequestBody);
 notification.requireOrder("wx1234567890", "ORDER_001", 100);
-
-RefundNotification refundNotification =
-        client.notifications().parseRefund(headers, rawRequestBody);
-refundNotification.requireRefund("ORDER_001", "REFUND_001", 100, 50);
+notificationStore.saveIfAbsent(notification.id(), notification);
 ```
 
-解析顺序固定为时间戳校验、RSA 验签、通知类型校验、AES-GCM 解密、商户号校验。成功后应用应在 5 秒内返回 HTTP 200 或
-204，再异步处理业务；验签失败（包括微信支付的 `WECHATPAY/SIGNTEST/` 探测签名）必须返回 4xx 或 5xx，不能特殊放行。
-通知可能重复发送，业务必须按通知 ID 或业务单号实现幂等。
-验签通过只证明通知来自微信支付；更新本地订单前，仍必须将通知中的 `appid`、商户订单号、微信支付订单号、币种和金额与
-后端可信订单记录逐项比对，不能直接信任前端参数或仅凭通知内容入账。首次成功通知通常尚无本地微信支付订单号，可先使用
-`requireOrder(...)` 核对下单前已有字段，并在同一业务事务中保存微信支付订单号与 OpenID；重复通知或主动查单时使用
-`requirePaidOrder(...)` 完成全量核对。退款模型同样提供包含微信支付订单号和退款单号的完整 `requireRefund(...)` 重载。
+首次收到支付成功通知时，在入账事务中保存微信支付订单号和付款人 OpenID。已有这些标识时，使用
+`requirePaidOrder(...)` 完整核对。更新订单前还要确认币种与本地记录一致。
+
+### 退款通知
+
+在 `/wechat/refund-notify` 中，用后端可信退款记录核对商户订单号、商户退款单号、原订单金额和本次退款金额。
+
+```java
+RefundNotification notification =
+        client.notifications().parseRefund(headers, rawRequestBody);
+notification.requireRefund("ORDER_001", "REFUND_001", 100, 50);
+notificationStore.saveIfAbsent(notification.id(), notification);
+```
+
+已保存微信支付订单号和微信退款单号时，使用六参数的 `requireRefund(...)` 完整核对。退款通知还包括异常和关闭事件，
+应按实际退款状态更新业务记录。
+
+### 保存与应答
+
+解析器依次校验时间戳、RSA 签名和通知类型，再用 AES-GCM 解密并校验商户号。业务核对通过后，应用应按通知 ID 幂等保存。
+示例中的 `notificationStore.saveIfAbsent` 由应用实现，返回时应已提交事务或确认该通知已可靠保存。
+
+- 仅在校验和可靠保存都成功后，才向微信支付返回 HTTP 200 或 204，整个过程应在 5 秒内完成。后续业务可异步处理，仍须保证幂等。
+- 校验失败或保存失败时返回非 2xx。微信支付的 `WECHATPAY/SIGNTEST/` 探测签名也必须按验签失败处理。
 
 ## 账单
 
